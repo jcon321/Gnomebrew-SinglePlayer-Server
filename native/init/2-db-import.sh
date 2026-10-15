@@ -1,12 +1,12 @@
 #!/bin/bash
 # (Re)create the peq database from the full dump. Mirrors docker/eqmacemu/init.sh.
 #
-#   native/db-import.sh           # refuses if peq already has tables
-#   native/db-import.sh --force   # DROPS peq first: destroys accounts and characters
+#   native/init/2-db-import.sh           # refuses if peq already has tables
+#   native/init/2-db-import.sh --force   # DROPS peq first: destroys accounts and characters
 #
-# Needs the one-time root setup first: sudo mariadb < native/db-root-setup.sql
+# Needs the one-time root setup first: sudo mariadb < native/init/1-db-root-setup.sql
 set -euo pipefail
-source "$(dirname "$0")/common.sh"
+source "$(dirname "$0")/../common.sh"
 
 tables="$(db -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME'")"
 if [ "$tables" -gt 0 ] && [ "${1:-}" != "--force" ]; then

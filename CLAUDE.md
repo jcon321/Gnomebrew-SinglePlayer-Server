@@ -115,11 +115,18 @@ Used by both Docker and the native runtime.
 These scripts mirror `docker/eqmacemu/init.sh` and `entrypoint.sh`. Shared settings (paths, DB credentials,
 process matching) live in `native/common.sh`. Extra apt packages: `mariadb-server mariadb-client unzip`.
 
+### One-time setup (`native/init/`, run in order)
+
+| Step | What it does |
+|------|--------------|
+| `sudo mariadb < native/init/1-db-root-setup.sql` | **Run by the user (needs root).** Creates DB `peq` and user `peq`@localhost/127.0.0.1 (`peqpass`), with rights on `peq.*` only |
+| `native/init/2-db-import.sh [--force]` | Unzips the dump and imports it in the same order as `init.sh`, plus `docker/config/db/local/*.sql` and the two missing `git/required` files. Takes about 20s and gives 176 tables. Refuses if `peq` has tables; `--force` **drops `peq`** (destroys accounts and characters), so only use it to reset the DB on purpose |
+| `native/init/3-prep.sh` | Builds the gitignored `runtime/`: symlinks to the binaries in `server/build/bin`, plus `quests` and `Maps` (from `MAPS_DIR`, default `../Maps`), copies of the `*.conf` files, and config from `docker/config/` with `launcher.exe` set to the absolute `zone` path. Also re-run after editing `docker/config/*` or the `*.conf` files, because it overwrites them in `runtime/` |
+
+### Day to day (`native/`)
+
 | Script | What it does |
 |--------|--------------|
-| `sudo mariadb < native/db-root-setup.sql` | **One time, run by the user.** Creates DB `peq` and user `peq`@localhost/127.0.0.1 (`peqpass`), with rights on `peq.*` only |
-| `native/db-import.sh [--force]` | Unzips the dump and imports it in the same order as `init.sh`, plus `docker/config/db/local/*.sql` and the two missing `git/required` files. Takes about 20s and gives 176 tables. Refuses if `peq` has tables; `--force` **drops `peq`** (destroys accounts and characters) |
-| `native/prep.sh` | Builds the gitignored `runtime/`: symlinks to the binaries in `server/build/bin`, plus `quests` and `Maps` (from `MAPS_DIR`, default `../Maps`), copies of the `*.conf` files, and config from `docker/config/` with `launcher.exe` set to the absolute `zone` path. Re-run after editing `docker/config/*`, because it overwrites the config |
 | `native/start.sh` | Checks mariadb, runs `shared_memory` (waits for it to finish), then starts `loginserver`, `world`, `eqlaunch dynzone1`, `eqlaunch boats`, `queryserv` and `ucs` with nohup |
 | `native/status.sh` | Lists running server processes and their listening ports |
 | `native/stop.sh` | Stops the launchers first (so zones don't respawn), then zones, then everything else. SIGTERM, then SIGKILL after 10s |

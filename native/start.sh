@@ -5,7 +5,7 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-[ -f "$RUNTIME/eqemu_config.json" ] || { echo "No runtime at $RUNTIME; run native/prep.sh first"; exit 1; }
+[ -f "$RUNTIME/eqemu_config.json" ] || { echo "No runtime at $RUNTIME; run native/init/3-prep.sh first"; exit 1; }
 systemctl is-active --quiet mariadb || { echo "mariadb is not running (sudo systemctl start mariadb)"; exit 1; }
 
 if [ -n "$(server_pids "${SERVER_BINS[@]}")" ]; then

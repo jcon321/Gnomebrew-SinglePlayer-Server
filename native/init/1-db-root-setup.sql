@@ -1,5 +1,5 @@
 -- One-time MariaDB setup for the native runtime. Needs root:
---   sudo mariadb < native/db-root-setup.sql
+--   sudo mariadb < native/init/1-db-root-setup.sql
 -- Credentials match docker/config/eqemu_config.json and login.json.
 -- Unlike the Docker image (peq@'%' on *.*), access is limited to localhost and the peq database.
 CREATE DATABASE IF NOT EXISTS peq;
