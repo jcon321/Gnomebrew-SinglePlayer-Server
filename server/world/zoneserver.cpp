@@ -1,0 +1,1623 @@
+/*	EQEMu: Everquest Server Emulator
+	Copyright (C) 2001-2005 EQEMu Development Team (http://eqemulator.net)
+
+	This program is free software; you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation; version 2 of the License.
+
+	This program is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY except by those people which sell it, which
+	are required to give you total support for your newly bought product;
+	without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+	A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with this program; if not, write to the Free Software
+	Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
+*/
+#include "../common/global_define.h"
+#include "zoneserver.h"
+#include "clientlist.h"
+#include "login_server.h"
+#include "login_server_list.h"
+#include "zonelist.h"
+#include "worlddb.h"
+#include "client.h"
+#include "../common/md5.h"
+#include "world_config.h"
+#include "../common/guilds.h"
+#include "../common/packet_dump.h"
+#include "../common/misc.h"
+#include "../common/strings.h"
+#include "cliententry.h"
+#include "wguild_mgr.h"
+#include "ucs.h"
+#include "queryserv.h"
+#include "../common/content/world_content_service.h"
+#include "../common/repositories/player_event_logs_repository.h"
+#include "../common/events/player_event_logs.h"
+#include "../common/zone_store.h"
+#include "../common/skill_caps.h"
+#include "../common/server_reload_types.h"
+
+extern volatile bool RunLoops;
+extern volatile bool UCSServerAvailable_;
+void CatchSignal(int sig_num);
+
+ZoneServer::ZoneServer(std::shared_ptr<EQ::Net::ServertalkServerConnection> in_connection, EQ::Net::ConsoleServer *in_console)
+	: tcpc(in_connection), zone_boot_timer(5000) {
+
+	/* Set Process tracking variable defaults */
+	memset(zone_name, 0, sizeof(zone_name));
+	memset(compiled, 0, sizeof(compiled));
+	memset(client_address, 0, sizeof(client_address));
+	memset(client_local_address, 0, sizeof(client_local_address));
+
+	zone_server_id = ZSList::Instance()->GetNextID();
+	zone_server_zone_id = 0;
+	zone_os_process_id = 0;
+	client_port = 0;
+	is_booting_up = false;
+	ucs_connected = false;
+	is_authenticated = false;
+	is_static_zone = false;
+	zone_player_count = 0;
+
+	tcpc->OnMessage(std::bind(&ZoneServer::HandleMessage, this, std::placeholders::_1, std::placeholders::_2));
+
+	boot_timer_obj = std::make_unique<EQ::Timer>(100, true, [this](EQ::Timer *obj) {
+		if (zone_boot_timer.Check()) {
+			LSBootUpdate(GetZoneID(), true);
+			zone_boot_timer.Disable();
+		}
+	});
+
+	console = in_console;
+}
+
+ZoneServer::~ZoneServer() {
+	if (RunLoops)
+		ClientList::Instance()->CLERemoveZSRef(this);
+}
+
+bool ZoneServer::SetZone(uint32 in_zone_id, bool in_is_static_zone) {
+	is_booting_up = false;
+
+	std::string zone_short_name = ZoneName(in_zone_id, true);
+	std::string zone_long_name = ZoneLongName(in_zone_id, true);
+
+	if (in_zone_id) {
+		LogInfo(
+			"Setting zone process to Zone [{}] [{}] zone_id [{}] {}",
+			zone_long_name,
+			zone_short_name,
+			in_zone_id,
+			in_is_static_zone ? " (Static)" : ""
+		);
+	}
+
+	zone_server_zone_id = in_zone_id;
+	if (in_zone_id) {
+		zone_server_previous_zone_id = in_zone_id;
+	}
+
+	if (!zone_server_zone_id) {
+		ClientList::Instance()->CLERemoveZSRef(this);
+		zone_player_count = 0;
+		LSSleepUpdate(GetPrevZoneID());
+	}
+
+	is_static_zone = in_is_static_zone;
+
+	strn0cpy(zone_name, zone_short_name.c_str(), sizeof(zone_name));
+	strn0cpy(long_name, zone_long_name.c_str(), sizeof(long_name));
+
+	ClientList::Instance()->ZoneBootup(this);
+	zone_boot_timer.Start();
+
+	return true;
+}
+
+void ZoneServer::LSShutDownUpdate(uint32 zoneid) {
+	if (WorldConfig::get()->UpdateStats) {
+		auto pack = new ServerPacket;
+		pack->opcode = ServerOP_LSZoneShutdown;
+		pack->size = sizeof(ZoneShutdown_Struct);
+		pack->pBuffer = new uchar[pack->size];
+		memset(pack->pBuffer, 0, pack->size);
+		auto zsd = (ZoneShutdown_Struct*)pack->pBuffer;
+		if (zoneid == 0) {
+			zsd->zone = GetPrevZoneID();
+		}
+		else {
+			zsd->zone = zoneid;
+		}
+		zsd->zone_wid = GetID();
+		LoginServerList::Instance()->SendPacket(pack);
+		safe_delete(pack);
+	}
+}
+
+void ZoneServer::LSBootUpdate(uint32 zoneid, bool startup) {
+	if (WorldConfig::get()->UpdateStats) {
+		auto pack = new ServerPacket;
+		pack->opcode = startup ? ServerOP_LSZoneStart : ServerOP_LSZoneBoot;
+		pack->size = sizeof(ZoneBoot_Struct);
+		pack->pBuffer = new uchar[pack->size];
+		memset(pack->pBuffer, 0, pack->size);
+		auto bootup = (ZoneBoot_Struct*) pack->pBuffer;
+
+		if (startup) {
+			strcpy(bootup->compile_time, GetCompileTime());
+		}
+
+		bootup->zone = zoneid;
+		bootup->zone_wid = GetID();
+		LoginServerList::Instance()->SendPacket(pack);
+		safe_delete(pack);
+	}
+}
+
+void ZoneServer::LSSleepUpdate(uint32 zone_id) {
+	if (WorldConfig::get()->UpdateStats) {
+		auto pack = new ServerPacket;
+		pack->opcode = ServerOP_LSZoneSleep;
+		pack->size = sizeof(ServerLSZoneSleep_Struct);
+		pack->pBuffer = new uchar[pack->size];
+		memset(pack->pBuffer, 0, pack->size);
+		auto sleep = (ServerLSZoneSleep_Struct*) pack->pBuffer;
+		sleep->zone = zone_id;
+		sleep->zone_wid = GetID();
+		LoginServerList::Instance()->SendPacket(pack);
+		safe_delete(pack);
+	}
+}
+
+void ZoneServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p) {
+
+	ServerPacket tpack(opcode, p);
+	auto pack = &tpack;
+
+	switch (opcode) {
+		case 0:
+		case ServerOP_KeepAlive:
+		case ServerOP_ZAAuth: {
+			break;
+		}
+		case ServerOP_LSZoneBoot: {
+			if (pack->size == sizeof(ZoneBoot_Struct)) {
+				auto zbs = (ZoneBoot_Struct*) pack->pBuffer;
+				SetCompile(zbs->compile_time);
+			}
+			break;
+		}
+		case ServerOP_GroupInvite: {
+			if (pack->size != sizeof(GroupInvite_Struct)) {
+				break;
+			}
+
+			auto gis = (GroupInvite_Struct*) pack->pBuffer;
+			ClientList::Instance()->SendPacket(gis->invitee_name, pack);
+			break;
+		}
+		case ServerOP_GroupFollow: {
+			if (pack->size != sizeof(ServerGroupFollow_Struct)) {
+				break;
+			}
+
+			auto sgfs = (ServerGroupFollow_Struct*) pack->pBuffer;
+			ClientList::Instance()->SendPacket(sgfs->gf.name1, pack);
+			break;
+		}
+		case ServerOP_GroupFollowAck: {
+			if (pack->size != sizeof(ServerGroupFollowAck_Struct)) {
+				break;
+			}
+
+			auto sgfas = (ServerGroupFollowAck_Struct*) pack->pBuffer;
+			ClientList::Instance()->SendPacket(sgfas->Name, pack);
+			break;
+		}
+		case ServerOP_GroupCancelInvite: {
+			if (pack->size != sizeof(GroupCancel_Struct)) {
+				break;
+			}
+
+			auto gcs = (GroupCancel_Struct*) pack->pBuffer;
+			ClientList::Instance()->SendPacket(gcs->name1, pack);
+			break;
+		}
+		case ServerOP_GroupSetID: {
+			if (pack->size != sizeof(GroupSetID_Struct)) {
+				break;
+			}
+
+			auto gsi = (GroupSetID_Struct*) pack->pBuffer;
+			// set groupid in CLE
+			uint32 char_id = gsi->char_id;
+			ClientListEntry* client_cle = ClientList::Instance()->FindCLEByCharacterID(gsi->char_id);
+			if (client_cle) {
+				client_cle->SetGroupID(gsi->group_id);
+			}
+
+			break;
+		}
+		case ServerOP_GroupIDReq: {
+			SendGroupIDs();
+			break;
+		}
+		case ServerOP_GroupLeave: {
+			if (pack->size != sizeof(ServerGroupLeave_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+			break;
+		}
+		case ServerOP_GroupJoin: {
+			if (pack->size != sizeof(ServerGroupJoin_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+			break;
+		}
+		case ServerOP_RaidGroupJoin: {
+			if (pack->size != sizeof(ServerRaidGroupJoin_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+			break;
+		}
+		case ServerOP_ForceGroupUpdate: {
+			if (pack->size != sizeof(ServerForceGroupUpdate_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+			break;
+		}
+		case ServerOP_OOZGroupMessage: {
+			ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+
+			// check for characters zoning and queue messages
+			auto gcm = (ServerGroupChannelMessage_Struct*) pack->pBuffer;
+			if (gcm->groupid != 0) {
+				char membername[MAX_GROUP_MEMBERS][64]; // group member names
+				bool groupLoaded = false; // only query the database if there are clients zoning
+
+				// iterate client_list looking for clients that are zoning
+				std::vector<ClientListEntry*> vec;
+				ClientList::Instance()->GetClients("", vec);
+				for (auto it = vec.begin(); it != vec.end(); ++it) {
+					ClientListEntry* cle = *it;
+					if (cle && cle->Online() == CLE_Status::Zoning && !cle->TellQueueFull()) {
+						// this client is zoning, it may be a member of the group this message was intended for
+						if (!groupLoaded) {
+							// only try to load group member names once
+							groupLoaded = true;
+							memset(membername, 0, sizeof(membername));
+							database.GetGroupMemberNames(gcm->groupid, membername);
+						}
+
+						// check if this CLE is a member of the group by iterating the member list
+						bool queueMessage = false;
+						for (int memberIndex = 0; memberIndex < MAX_GROUP_MEMBERS; memberIndex++) {
+							if (membername[memberIndex] && *membername[memberIndex] && !strcmp(membername[memberIndex], cle->name())) {
+								queueMessage = true;
+								break;
+							}
+						}
+
+						if (queueMessage) {
+							// queue group chat message
+							size_t struct_size = sizeof(ServerChannelMessage_Struct) + strlen(gcm->message) + 1;
+							ServerChannelMessage_Struct* scm = (ServerChannelMessage_Struct*) new uchar[struct_size];
+							memset(scm, 0, struct_size);
+							strcpy(scm->deliverto, cle->name());
+							strcpy(scm->from, gcm->from);
+							scm->chan_num = ChatChannel_Group;
+							scm->language = gcm->language;
+							scm->lang_skill = gcm->lang_skill;
+							strcpy(scm->message, gcm->message);
+							scm->queued = 1;
+							cle->PushToTellQueue(scm); // deallocation is handled in processing or deconstructor
+						}
+					}
+				}
+			}
+
+			break;
+		}
+		case ServerOP_DisbandGroup: {
+			if (pack->size != sizeof(ServerDisbandGroup_Struct)) {
+				break;
+			}
+
+			auto sdbg = (ServerDisbandGroup_Struct*) pack->pBuffer;
+			if (sdbg->groupid > 0) {
+				ClientList::Instance()->ClearGroup(sdbg->groupid); // clear groupid from all matching CLE's
+			}
+			ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+			break;
+		}
+		case ServerOP_ChangeGroupLeader: {
+			if (pack->size != sizeof(ServerGroupLeader_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+			break;
+		}
+		case ServerOP_CheckGroupLeader: {
+			if (pack->size != sizeof(ServerGroupLeader_Struct)) {
+				break;
+			}
+
+			auto sgls = (ServerGroupLeader_Struct*) pack->pBuffer;
+			ClientListEntry* cle = ClientList::Instance()->FindCharacter(sgls->leader_name);
+
+			if (cle) {
+				ZSList::Instance()->SendPacket(pack); //bounce it to all zones
+			}
+			else {
+				LogInfo("Character [{}] is not found, group ownership will not be transferred.", sgls->leader_name);
+			}
+
+			break;
+		}
+		case ServerOP_RaidAdd: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidRemove: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidRemoveLD: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidDisband: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidChangeGroup: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_UpdateGroup: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidGroupDisband: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidGroupAdd: {
+			if (pack->size != sizeof(ServerRaidGroupAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidGroupRemove: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidGroupSay:
+		case ServerOP_RaidSay: {
+			ZSList::Instance()->SendPacket(pack); // broadcast to zones
+
+			// check for characters zoning and queue messages
+			auto srm = (ServerRaidMessage_Struct*) pack->pBuffer;
+			if (srm->rid != 0) {
+				std::vector<ClientListEntry*> vec;
+				ClientList::Instance()->GetClients("", vec);
+				for (auto it = vec.begin(); it != vec.end(); ++it) {
+					ClientListEntry* cle = *it;
+					if (cle->Online() == CLE_Status::Zoning && !cle->TellQueueFull()) {
+						uint32 raidid, groupid;
+						if (database.GetRaidGroupID(cle->name(), &raidid, &groupid)) {
+							if (raidid == srm->rid && (pack->opcode == ServerOP_RaidSay || groupid == srm->gid)) {
+								// queue chat message
+								size_t struct_size = sizeof(ServerChannelMessage_Struct) + strlen(srm->message) + 1;
+								ServerChannelMessage_Struct* scm = (ServerChannelMessage_Struct*) new uchar[struct_size];
+								memset(scm, 0, struct_size);
+								strcpy(scm->deliverto, cle->name());
+								strcpy(scm->from, srm->from);
+								strcpy(scm->message, srm->message);
+								scm->language = srm->language;
+								scm->lang_skill = srm->lang_skill;
+								scm->chan_num = pack->opcode == ServerOP_RaidGroupSay ? ChatChannel_Group : ChatChannel_Raid;
+								scm->queued = 1;
+								cle->PushToTellQueue(scm); // deallocation is handled in processing or deconstructor
+							}
+						}
+					}
+				}
+			}
+
+			break;
+		}
+		case ServerOP_RaidGroupLeader: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidLeader: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidTypeChange: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RaidAddLooter: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RemoveRaidLooter: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_PlayerEvent: {
+			auto                         n = PlayerEvent::PlayerEventContainer{};
+			auto                         s = (ServerSendPlayerEvent_Struct *)pack->pBuffer;
+			EQ::Util::MemoryStreamReader ss(s->cereal_data, s->cereal_size);
+			cereal::BinaryInputArchive   archive(ss);
+			archive(n);
+
+			// by default process events in world
+			// if set, process events in queryserver
+			// if you want to offload event recording to a dedicated QS instance
+			if (!RuleB(Logging, PlayerEventsQSProcess)) {
+				PlayerEventLogs::Instance()->AddToQueue(n.player_event_log);
+			}
+			else {
+				QueryServConnection::Instance()->SendPacket(pack);
+			}
+
+			// if discord enabled for event, ship to UCS to process
+			if (PlayerEventLogs::Instance()->IsEventDiscordEnabled(n.player_event_log.event_type_id)) {
+				UCSConnection::Instance()->SendPacket(pack);
+			}
+
+			break;
+		}
+		case ServerOP_DetailsChange: {
+			if (pack->size != sizeof(ServerRaidGeneralAction_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_SpawnCondition: {
+			if (pack->size != sizeof(ServerSpawnCondition_Struct)) {
+				break;
+			}
+
+			//bounce the packet to the correct zone server, if its up
+			auto ssc = (ServerSpawnCondition_Struct*) pack->pBuffer;
+			ZSList::Instance()->SendPacket(ssc->zoneID, pack);
+			break;
+		}
+		case ServerOP_SpawnEvent: {
+			if (pack->size != sizeof(ServerSpawnEvent_Struct)) {
+				break;
+			}
+
+			//bounce the packet to the correct zone server, if its up
+			auto sse = (ServerSpawnEvent_Struct*) pack->pBuffer;
+			ZSList::Instance()->SendPacket(sse->zoneID, pack);
+			break;
+		}
+		case ServerOP_ChannelMessage: {
+			if (pack->size < sizeof(ServerChannelMessage_Struct)) {
+				break;
+			}
+			auto scm = (ServerChannelMessage_Struct*) pack->pBuffer;
+			if (scm->chan_num == 20) {
+				UCSConnection::Instance()->SendMessage(scm->from, scm->message);
+				break;
+			}
+			// tells get a reply echo
+			if (scm->chan_num == ChatChannel_Tell || scm->chan_num == ChatChannel_TellEcho) {
+				if (scm->deliverto[0] == '*') {
+					if (console) {
+						auto con = console->FindByAccountName(&scm->deliverto[1]);
+						if (
+							!con ||
+							(
+								!con->SendChannelMessage(
+									scm,
+									[&scm]() {
+							auto pack = new ServerPacket(ServerOP_ChannelMessage, sizeof(ServerChannelMessage_Struct) + strlen(scm->message) + 1);
+							memcpy(pack->pBuffer, scm, pack->size);
+							auto scm2 = (ServerChannelMessage_Struct*)pack->pBuffer;
+							strcpy(scm2->deliverto, scm2->from);
+							scm2->noreply = true;
+							ClientList::Instance()->SendPacket(scm->from, pack);
+							safe_delete(pack);
+						}
+								)
+								) &&
+							!scm->noreply
+							) {
+							ZSList::Instance()->SendEmoteMessage(
+								scm->from,
+								0,
+								AccountStatus::Player,
+								Chat::White,
+								fmt::format(
+									"{} is not online at this time.",
+									scm->to
+								).c_str()
+							);
+						}
+					}
+					break;
+				}
+
+				auto cle = ClientList::Instance()->FindCharacter(scm->deliverto);
+
+				if (cle == 0 || cle->Online() < CLE_Status::Zoning ||
+					(cle->TellsOff() && (scm->fromadmin < cle->Admin() || scm->fromadmin < 80))) {
+					// client not found or has tells off
+					if (scm->chan_num == ChatChannel_Tell) {
+						ClientListEntry* sender = ClientList::Instance()->FindCharacter(scm->from);
+						if (!sender || !sender->Server())
+							break;
+						scm->chan_num = ChatChannel_TellEcho;
+						scm->queued = 3; // offline
+						strcpy(scm->deliverto, scm->from);
+						// ideally this would be trimming off the message too, oh well
+						sender->Server()->SendPacket(pack);
+					}
+				}
+				else if (cle->Online() == CLE_Status::Zoning) {
+					if (scm->chan_num == ChatChannel_Tell) {
+						ClientListEntry* sender = ClientList::Instance()->FindCharacter(scm->from);
+						if (cle->TellQueueFull()) {
+							if (!sender || !sender->Server())
+								break;
+							scm->chan_num = ChatChannel_TellEcho;
+							scm->queued = 2; // queue full
+							strcpy(scm->deliverto, scm->from);
+							sender->Server()->SendPacket(pack);
+						}
+						else {
+							size_t struct_size = sizeof(ServerChannelMessage_Struct) + strlen(scm->message) + 1;
+							ServerChannelMessage_Struct* temp = (ServerChannelMessage_Struct*) new uchar[struct_size];
+							memset(temp, 0, struct_size); // just in case, was seeing some corrupt messages, but it shouldn't happen
+							memcpy(temp, scm, struct_size);
+							temp->queued = 1;
+							cle->PushToTellQueue(temp); // deallocation is handled in processing or deconstructor
+
+							if (!sender || !sender->Server())
+								break;
+							scm->chan_num = ChatChannel_TellEcho;
+							scm->queued = 1; // queued
+							strcpy(scm->deliverto, scm->from);
+							sender->Server()->SendPacket(pack);
+						}
+					}
+				}
+				else if (cle->Server() == 0) {
+					if (scm->chan_num == ChatChannel_Tell) {
+						ZSList::Instance()->SendEmoteMessage(scm->from, 0, AccountStatus::Player, Chat::White, fmt::format(" {} is not contactable at this time'", scm->to).c_str());
+					}
+				}
+				else {
+					cle->Server()->SendPacket(pack);
+				}
+			}
+			else {
+				//if (scm->chan_num == ChatChannel_OOC || scm->chan_num == ChatChannel_Broadcast || scm->chan_num == ChatChannel_GMSAY) {
+				//	console_list.SendChannelMessage(scm);
+				//}
+				ZSList::Instance()->SendPacket(pack); // broadcast to zones
+
+				if (scm->chan_num == ChatChannel_Guild || scm->chan_num == ChatChannel_GMSAY || scm->chan_num == ChatChannel_Broadcast) {
+					// check for characters zoning and see if they would be eligible for this message, and if so, queue message
+					std::vector<ClientListEntry*> vec;
+					ClientList::Instance()->GetClients("", vec);
+					for (auto it = vec.begin(); it != vec.end(); ++it) {
+						ClientListEntry* cle = *it;
+						if (cle->Online() == CLE_Status::Zoning && !cle->TellQueueFull()) {
+							// is this client one of the targets of this message?
+							if
+								(
+									(scm->chan_num == ChatChannel_Guild && scm->guilddbid == cle->GuildID()) ||
+									(scm->chan_num == ChatChannel_GMSAY && cle->Admin() >= 80) ||
+									scm->chan_num == ChatChannel_Broadcast
+									)
+							{
+								// queue chat message
+								size_t struct_size = sizeof(ServerChannelMessage_Struct) + strlen(scm->message) + 1;
+								ServerChannelMessage_Struct *scm2 = (ServerChannelMessage_Struct*) new uchar[struct_size];
+								memset(scm2, 0, struct_size);
+								strcpy(scm2->deliverto, cle->name());
+								strcpy(scm2->from, scm->from);
+								scm2->chan_num = scm->chan_num;
+								scm2->language = scm->language;
+								scm2->lang_skill = scm->lang_skill;
+								strcpy(scm2->message, scm->message);
+								scm2->queued = 1;
+								cle->PushToTellQueue(scm2); // deallocation is handled in processing or deconstructor
+							}
+						}
+					}
+				}
+			}
+			break;
+		}
+		case ServerOP_EmoteMessage: {
+			auto sem = (ServerEmoteMessage_Struct*) pack->pBuffer;
+			ZSList::Instance()->SendEmoteMessageRaw(sem->to, sem->guilddbid, sem->minstatus, sem->type, sem->message);
+			break;
+		}
+		case ServerOP_RezzPlayerAccept: {
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RezzPlayer: {
+
+			auto sRezz = (RezzPlayer_Struct*) pack->pBuffer;
+			if (ZSList::Instance()->SendPacket(pack)) {
+				LogInfo("Sent Rez packet for [{}]",sRezz->rez.your_name);
+			}
+			else {
+				LogInfo("Could not send Rez packet for [{}]",sRezz->rez.your_name);
+			}
+			break;
+		}
+		case ServerOP_RezzPlayerReject: {
+			char* Recipient = (char*)pack->pBuffer;
+			ClientList::Instance()->SendPacket(Recipient, pack);
+			break;
+		}
+		case ServerOP_MultiLineMsg: {
+			auto mlm = (ServerMultiLineMsg_Struct*) pack->pBuffer;
+			ClientList::Instance()->SendPacket(mlm->to, pack);
+			break;
+		}
+		case ServerOP_SetZone: {
+			if (pack->size != sizeof(SetZone_Struct)) {
+				break;
+			}
+
+			auto szs = (SetZone_Struct*) pack->pBuffer;
+			if (szs->zoneid != 0) {
+				if (ZoneName(szs->zoneid)) {
+					SetZone(szs->zoneid, szs->staticzone);
+				}
+				else {
+					SetZone(0);
+				}
+			}
+			else {
+				SetZone(0);
+			}
+
+			break;
+		}
+		case ServerOP_SetConnectInfo: {
+			if (pack->size != sizeof(ServerConnectInfo)) {
+				break;
+			}
+
+			auto sci = (ServerConnectInfo*) pack->pBuffer;
+
+			if (!sci->port) {
+				client_port = ZSList::Instance()->GetAvailableZonePort();
+
+				ServerPacket p(ServerOP_SetConnectInfo, sizeof(ServerConnectInfo));
+				memset(p.pBuffer, 0, sizeof(ServerConnectInfo));
+				ServerConnectInfo* sci = (ServerConnectInfo*)p.pBuffer;
+				sci->port = client_port;
+				SendPacket(&p);
+				LogInfo("Auto zone port configuration. Telling zone to use port [{}]", client_port);
+			}
+			else {
+				client_port = sci->port;
+				LogInfo("Zone specified port [{}]", client_port);
+			}
+
+			if (sci->address[0]) {
+				strn0cpy(client_address, sci->address, 250);
+				LogInfo("Zone specified address [{}]", sci->address);
+			}
+
+			if (sci->local_address[0]) {
+				strn0cpy(client_local_address, sci->local_address, 250);
+				LogInfo("Zone specified local address [{}]", sci->local_address);
+			}
+
+			if (sci->process_id) {
+				zone_os_process_id = sci->process_id;
+			}
+			break;
+		}
+		case ServerOP_SetLaunchName: {
+			if (pack->size != sizeof(LaunchName_Struct)) {
+				break;
+			}
+
+			const LaunchName_Struct *ln = (const LaunchName_Struct*) pack->pBuffer;
+			launcher_name = ln->launcher_name;
+			launched_name = ln->zone_name;
+			database.ZoneConnected(ZoneID(ln->zone_name), ln->zone_name);
+			LogInfo("Zone started with name [{}] by launcher [{}]", launched_name.c_str(), launcher_name.c_str());
+			break;
+		}
+		case ServerOP_ShutdownAll: {
+			if (pack->size == 0) {
+				ZSList::Instance()->SendPacket(pack);
+				ZSList::Instance()->Process();
+				CatchSignal(2);
+			}
+			else {
+				auto wsd = (WorldShutDown_Struct*) pack->pBuffer;
+				if (!wsd->time && !wsd->interval && ZSList::Instance()->shutdowntimer->Enabled()) {
+					ZSList::Instance()->shutdowntimer->Disable();
+					ZSList::Instance()->reminder->Disable();
+				}
+				else {
+					ZSList::Instance()->shutdowntimer->Start(wsd->time);
+					ZSList::Instance()->reminder->Start(wsd->interval - 1000);
+					ZSList::Instance()->reminder->SetDuration(wsd->interval);
+					ZSList::Instance()->shutdowntimer->Start();
+					ZSList::Instance()->reminder->Start();
+				}
+			}
+			break;
+		}
+		case ServerOP_ZoneShutdown: {
+			auto s = (ServerZoneStateChange_struct*) pack->pBuffer;
+			ZoneServer *zs = 0;
+			if (s->zone_server_id) {
+				zs = ZSList::Instance()->FindByID(s->zone_server_id);
+			}
+			else if (s->zone_id) {
+				zs = ZSList::Instance()->FindByName(ZoneName(s->zone_id));
+			}
+			else {
+				ZSList::Instance()->SendEmoteMessage(s->admin_name, 0, AccountStatus::Player, Chat::White, "Error: SOP_ZoneShutdown: neither ID nor name specified");
+			}
+
+			if (!zs) {
+				ZSList::Instance()->SendEmoteMessage(s->admin_name, 0, AccountStatus::Player, Chat::White, "Error: SOP_ZoneShutdown: zoneserver not found");
+			}
+			else {
+				zs->SendPacket(pack);
+			}
+
+			break;
+		}
+		case ServerOP_ZoneBootup: {
+			auto s = (ServerZoneStateChange_struct*) pack->pBuffer;
+			uint32 ZoneServerID = s->zone_server_id;
+			if (ZoneServerID == 0) {
+				ZoneServerID = ZSList::Instance()->GetAvailableZoneID();
+				if (ZoneServerID == 0) {
+					break;
+				}
+			}
+			ZSList::Instance()->SOPZoneBootup(s->admin_name, ZoneServerID, ZoneName(s->zone_id), s->is_static);
+			break;
+		}
+		case ServerOP_ZoneStatus: {
+			if (pack->size >= 1) {
+				auto z = (ServerZoneStatus_Struct*) pack->pBuffer;
+				ZSList::Instance()->SendZoneStatus(z->name, z->admin, this);
+			}
+			break;
+
+		}
+		case ServerOP_AcceptWorldEntrance: {
+			if (pack->size != sizeof(WorldToZone_Struct)) {
+				break;
+			}
+
+			auto wtz = (WorldToZone_Struct*) pack->pBuffer;
+			Client *client = ClientList::Instance()->FindByWorldEntranceRequest(*wtz);
+			if (client != nullptr) {
+				client->Clearance(wtz->response);
+			}
+			else {
+				LogInfo(
+					"Ignoring stale world entrance response request [{}] account [{}] character [{}] zone [{}]",
+					wtz->request_id,
+					wtz->account_id,
+					wtz->character_id,
+					wtz->zone_id
+				);
+			}
+			break;
+		}
+		case ServerOP_ZoneToZoneRequest: {
+			//
+			// solar: ZoneChange is received by the zone the player is in, then the zone sends a ZTZ here.
+			// World finds or boots the ingress zone and asks it for the final answer. The reply from the ingress
+			// zone is routed back through here to the egress zone.
+			// The egress zone commits the destination when the ingress zone approves it, then replies to the client.
+			// OP_DeleteSpawn is the client's final acknowledgement that it is ready for the source zone to remove it.
+			//
+
+
+			if (pack->size != sizeof(ZoneToZone_Struct)) {
+				break;
+			}
+
+			auto ztz = (ZoneToZone_Struct*)pack->pBuffer;
+			ClientListEntry *client = nullptr;
+			if (WorldConfig::get()->UpdateStats) {
+				client = ClientList::Instance()->FindCharacter(ztz->name);
+			}
+
+			LogInfo("ZoneToZone request for [{}] transaction [{}] current zone [{}] req zone [{}]",
+				ztz->name, ztz->transaction_id, ztz->current_zone_id, ztz->requested_zone_id);
+
+			/* This is a request from the egress zone */
+			if (GetZoneID() == ztz->current_zone_id) {
+				LogInfo("Processing ZTZ for egress from zone for client [{}]", ztz->name);
+
+				if (ztz->admin < 80 && ztz->ignorerestrictions < 2 && ZSList::Instance()->IsZoneLocked(ztz->requested_zone_id)) {
+					ztz->response = 0;
+					SendPacket(pack);
+					break;
+				}
+
+				ZoneServer* ingress_server = nullptr;
+				ingress_server = ZSList::Instance()->FindByZoneID(ztz->requested_zone_id);
+
+				/* Zone was already running*/
+				if (ingress_server) {
+					LogInfo("Found a zone already booted for [{}]", ztz->name);
+					ztz->response = 1;
+				}
+				/* Boot the Zone*/
+				else {
+					int server_id;
+					if (!RuleB(World, DontBootDynamics))
+					{
+						if ((server_id = ZSList::Instance()->TriggerBootup(ztz->requested_zone_id))) {
+							LogInfo("Successfully booted a zone for [{}]", ztz->name);
+							// bootup successful, ready to rock
+							ztz->response = 1;
+							ingress_server = ZSList::Instance()->FindByID(server_id);
+						}
+						else
+						{
+							LogInfo("FAILED to boot a zone for [{}]", ztz->name);
+							// bootup failed, send back error code 0
+							ztz->response = 0;
+						}
+					}
+					else {
+						LogInfo("Zone for [{}] won't boot due to rule.", ztz->name);
+						// bootup failed, send back error code 0
+						ztz->response = 0;
+					}
+				}
+				if (ingress_server) {
+					ingress_server->SendPacket(pack);	// inform target server
+				}
+				else {
+					// No destination exists to answer us.
+					SendPacket(pack);
+				}
+			}
+			/* Response from Ingress server, route back to egress */
+			else {
+
+				LogInfo("Processing ZTZ for ingress to zone for client [{}]", ztz->name);
+				if (ztz->response > 0 && client) {
+					client->LSZoneChange(ztz);
+				}
+
+				ZoneServer *egress_server = nullptr;
+				egress_server = ZSList::Instance()->FindByZoneID(ztz->current_zone_id);
+
+				if (egress_server) {
+					egress_server->SendPacket(pack);
+				}
+			}
+
+			break;
+		}
+		case ServerOP_ClientList: {
+			if (pack->size != sizeof(ServerClientList_Struct)) {
+				LogInfo("Wrong size on ServerOP_ClientList. Got: [{}], Expected: [{}]", pack->size, sizeof(ServerClientList_Struct));
+				break;
+			}
+			ClientList::Instance()->ClientUpdate(this, (ServerClientList_Struct*)pack->pBuffer);
+			break;
+		}
+		case ServerOP_ClientListKA: {
+			auto sclka = (ServerClientListKeepAlive_Struct*) pack->pBuffer;
+			if (pack->size < 4 || pack->size != 4 + (4 * sclka->numupdates)) {
+				LogInfo("Wrong size on ServerOP_ClientListKA. Got: [{}], Expected: [{}]", pack->size, (4 + (4 * sclka->numupdates)));
+				break;
+			}
+			ClientList::Instance()->CLEKeepAlive(sclka->numupdates, sclka->wid);
+			break;
+		}
+		case ServerOP_Who: {
+			auto whoall = (ServerWhoAll_Struct*) pack->pBuffer;
+			auto whom = new Who_All_Struct;
+			memset(whom, 0, sizeof(Who_All_Struct));
+			whom->gmlookup = whoall->gmlookup;
+			whom->lvllow = whoall->lvllow;
+			whom->lvlhigh = whoall->lvlhigh;
+			whom->wclass = whoall->wclass;
+			whom->wrace = whoall->wrace;
+			whom->guildid = whoall->guildid;
+			strcpy(whom->whom, whoall->whom);
+			ClientList::Instance()->SendWhoAll(whoall->fromid, whoall->from, whoall->admin, whom);
+			safe_delete(whom);
+			break;
+		}
+		case ServerOP_RequestOnlineGuildMembers: {
+			auto srogms = (ServerRequestOnlineGuildMembers_Struct*) pack->pBuffer;
+			LogGuilds("ServerOP_RequestOnlineGuildMembers Recieved. FromID = [{}] GuildID = [{}]", srogms->FromID, srogms->GuildID);
+			ClientList::Instance()->SendOnlineGuildMembers(srogms->FromID, srogms->GuildID);
+			break;
+		}
+		case ServerOP_ClientVersionSummary: {
+			auto srcvss = (ServerRequestClientVersionSummary_Struct*) pack->pBuffer;
+			ClientList::Instance()->SendClientVersionSummary(srcvss->Name);
+			break;
+		}
+		case ServerOP_FriendsWho: {
+			auto FriendsWho = (ServerFriendsWho_Struct*) pack->pBuffer;
+			ClientList::Instance()->SendFriendsWho(FriendsWho, this);
+			break;
+		}
+		case ServerOP_KickPlayer: {
+			// Zone sends the final client update after it processes the kick. Until then the character is still in the world.
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_IsOwnerOnline: {
+			if (pack->size != sizeof(ServerIsOwnerOnline_Struct)) {
+				break;
+			}
+
+			auto online = (ServerIsOwnerOnline_Struct*) pack->pBuffer;
+			ClientListEntry* cle = ClientList::Instance()->FindCLEByAccountID(online->accountid);
+			if (cle) {
+				online->online = 1;
+			}
+			else {
+				online->online = 0;
+			}
+			ZSList::Instance()->FindByZoneID(online->zoneid)->SendPacket(pack);
+			break;
+		}
+								   //these opcodes get processed by the guild manager.
+		case ServerOP_DeleteGuild:
+		case ServerOP_GuildCharRefresh:
+		case ServerOP_RefreshGuild: {
+			guild_mgr.ProcessZonePacket(pack);
+			break;
+		}
+		case ServerOP_FlagUpdate: {
+			ClientListEntry *cle = ClientList::Instance()->FindCLEByAccountID(*((uint32*) pack->pBuffer));
+			if (cle) {
+				cle->SetAdmin(*((int16*)&pack->pBuffer[4]));
+			}
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_GMGoto: {
+			if (pack->size != sizeof(ServerGMGoto_Struct)) {
+				LogInfo("Wrong size on ServerOP_GMGoto. Got: [{}], Expected: [{}]", pack->size, sizeof(ServerGMGoto_Struct));
+				break;
+			}
+			auto gmg = (ServerGMGoto_Struct*) pack->pBuffer;
+			ClientListEntry* cle = ClientList::Instance()->FindCharacter(gmg->gotoname);
+			if (cle != 0) {
+				if (cle->Server() == 0) {
+					this->SendEmoteMessage(gmg->myname, 0, AccountStatus::Player, Chat::Red, fmt::format("Error: Cannot identify {}'s zoneserver.", gmg->gotoname).c_str());
+				}
+				else if (cle->Anon() == 1 && cle->Admin() > gmg->admin) {// no snooping for anon GMs
+					this->SendEmoteMessage(gmg->myname, 0, AccountStatus::Player, Chat::Red, fmt::format("Error: {} not found", gmg->gotoname).c_str());
+				}
+				else {
+					cle->Server()->SendPacket(pack);
+				}
+			}
+			else {
+				this->SendEmoteMessage(gmg->myname, 0, AccountStatus::Player, Chat::Red, fmt::format("Error: {} not found", gmg->gotoname).c_str());
+			}
+			break;
+		}
+		case ServerOP_Lock: {
+			if (pack->size != sizeof(ServerLock_Struct)) {
+				LogInfo("Wrong size on ServerOP_Lock. Got: [{}], Expected: [{}]", pack->size, sizeof(ServerLock_Struct));
+				break;
+			}
+			auto l = (ServerLock_Struct*)pack->pBuffer;
+			if (l->is_locked) {
+				WorldConfig::LockWorld();
+			}
+			else {
+				WorldConfig::UnlockWorld();
+			}
+
+			if (LoginServerList::Instance()->Connected()) {
+				LoginServerList::Instance()->SendStatus();
+				SendEmoteMessage(l->character_name, 0, AccountStatus::Player, Chat::Yellow, fmt::format("World {}.", l->is_locked ? "locked" : "unlocked").c_str());
+			}
+			else {
+				SendEmoteMessage(l->character_name, 0, AccountStatus::Player, Chat::Yellow, fmt::format("World {}, but login server not connected.", l->is_locked ? "locked" : "unlocked").c_str());
+			}
+			break;
+		}
+		case ServerOP_Motd: {
+			if (pack->size != sizeof(ServerMotd_Struct)) {
+				LogInfo("Wrong size on ServerOP_Motd. Got: [{}], Expected: [{}]", pack->size, sizeof(ServerMotd_Struct));
+				break;
+			}
+
+			auto smotd = (ServerMotd_Struct*) pack->pBuffer;
+			RuleManager::Instance()->SetRule("MOTD", smotd->motd, &database, true, true);
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_Uptime: {
+			if (pack->size != sizeof(ServerUptime_Struct)) {
+				LogInfo("Wrong size on ServerOP_Uptime. Got: [{}], Expected: [{}]", pack->size, sizeof(ServerUptime_Struct));
+				break;
+			}
+			auto sus = (ServerUptime_Struct*) pack->pBuffer;
+			if (sus->zoneserverid == 0) {
+				ZSList::ShowUpTime(this, sus->adminname);
+			}
+			else {
+				ZoneServer* zs = ZSList::Instance()->FindByID(sus->zoneserverid);
+				if (zs)
+					zs->SendPacket(pack);
+			}
+			break;
+		}
+		case ServerOP_Petition: {
+			ZSList::Instance()->SendPacket(pack);
+			QueryServConnection::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_GetWorldTime: {
+			LogInfo("Broadcasting a world time update");
+			auto outpack = new ServerPacket;
+
+			outpack->opcode = ServerOP_SyncWorldTime;
+			outpack->size = sizeof(eqTimeOfDay);
+			outpack->pBuffer = new uchar[outpack->size];
+			memset(outpack->pBuffer, 0, outpack->size);
+			auto tod = (eqTimeOfDay*)outpack->pBuffer;
+			tod->start_eqtime = ZSList::Instance()->worldclock.getStartEQTime();
+			tod->start_realtime = ZSList::Instance()->worldclock.getStartRealTime();
+			SendPacket(outpack);
+			safe_delete(outpack);
+			break;
+		}
+		case ServerOP_RefreshCensorship: {
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_SetWorldTime: {
+			LogInfo("Received SetWorldTime");
+			eqTimeOfDay *newtime = (eqTimeOfDay*) pack->pBuffer;
+			ZSList::Instance()->worldclock.SetCurrentEQTimeOfDay(newtime->start_eqtime, newtime->start_realtime);
+			LogInfo("New time = [{}]-[{}]-[{}] [{}]:[{}] ([{}])\n", newtime->start_eqtime.year, newtime->start_eqtime.month, (int)newtime->start_eqtime.day, (int)newtime->start_eqtime.hour, (int)newtime->start_eqtime.minute, (int)newtime->start_realtime);
+			database.SaveTime((int)newtime->start_eqtime.minute, (int)newtime->start_eqtime.hour, (int)newtime->start_eqtime.day, newtime->start_eqtime.month, newtime->start_eqtime.year);
+			ZSList::Instance()->SendTimeSync();
+			break;
+		}
+		case ServerOP_IPLookup: {
+			if (pack->size < sizeof(ServerGenericWorldQuery_Struct)) {
+				LogInfo("Wrong size on ServerOP_IPLookup. Got: {}, Expected (at least): {}", pack->size, sizeof(ServerGenericWorldQuery_Struct));
+				break;
+			}
+
+			auto sgwq = (ServerGenericWorldQuery_Struct*) pack->pBuffer;
+			if (pack->size == sizeof(ServerGenericWorldQuery_Struct)) {
+				ClientList::Instance()->SendCLEList(sgwq->admin, sgwq->from, this);
+			}
+			else {
+				ClientList::Instance()->SendCLEList(sgwq->admin, sgwq->from, this, sgwq->query);
+			}
+			break;
+		}
+		case ServerOP_LockZone: {
+			if (pack->size < sizeof(ServerLockZone_Struct)) {
+				LogInfo("Wrong size on ServerOP_LockZone. Got: [{}], Expected: [{}]", pack->size, sizeof(ServerLockZone_Struct));
+				break;
+			}
+			auto lock_zone = (ServerLockZone_Struct*) pack->pBuffer;
+			switch (lock_zone->op) {
+			case ServerLockType::List: {
+				ZSList::Instance()->ListLockedZones(lock_zone->adminname, this);
+				break;
+			}
+			case ServerLockType::Lock: {
+				if (ZSList::Instance()->SetLockedZone(lock_zone->zoneID, true)) {
+					ZSList::Instance()->SendEmoteMessage(0, 0, AccountStatus::QuestTroupe, Chat::Yellow, fmt::format("Zone locked: {} ", ZoneName(lock_zone->zoneID)).c_str());
+				}
+				else {
+					this->SendEmoteMessageRaw(lock_zone->adminname, 0, AccountStatus::Player, Chat::White, "Failed to change lock");
+				}
+				break;
+			}
+			case ServerLockType::Unlock: {
+				if (ZSList::Instance()->SetLockedZone(lock_zone->zoneID, false)) {
+					ZSList::Instance()->SendEmoteMessage(0, 0, AccountStatus::QuestTroupe, Chat::Yellow, fmt::format("Zone unlocked: {} ", ZoneName(lock_zone->zoneID)).c_str());
+				}
+				else {
+					this->SendEmoteMessageRaw(lock_zone->adminname, 0, AccountStatus::Player, Chat::White, "Failed to change lock");
+				}
+				break;
+			}
+			}
+			break;
+		}
+		case ServerOP_Revoke: {
+			auto rev = (RevokeStruct*)pack->pBuffer;
+			ClientListEntry* cle = ClientList::Instance()->FindCharacter(rev->name);
+			if (cle != 0 && cle->Server() != 0) {
+				cle->Server()->SendPacket(pack);
+			}
+			break;
+		}
+		case ServerOP_SpawnPlayerCorpse: {
+			SpawnPlayerCorpse_Struct* s = (SpawnPlayerCorpse_Struct*)pack->pBuffer;
+			ZoneServer* zs = ZSList::Instance()->FindByZoneID(s->zone_id);
+			if (zs) {
+				zs->SendPacket(pack);
+			}
+			break;
+		}
+		case ServerOP_Consent:
+		{
+			bool success = false;
+
+			ZoneServer* zs;
+			auto s = (ServerOP_Consent_Struct*)pack->pBuffer;
+			ClientListEntry* cle = ClientList::Instance()->FindCharacter(s->grantname);
+			if (cle) {
+				zs = ZSList::Instance()->FindByZoneID(cle->zone());
+				if (zs) {
+					zs->SendPacket(pack);
+					success = true;
+					ClientListEntry* cle_reply = ClientList::Instance()->FindCharacter(s->ownername);
+					if (cle_reply) {
+						auto reply = new ServerPacket(ServerOP_Consent_Response, sizeof(ServerOP_Consent_Struct));
+						ServerOP_Consent_Struct* scs = (ServerOP_Consent_Struct*)reply->pBuffer;
+						strcpy(scs->grantname, s->grantname);
+						strcpy(scs->ownername, s->ownername);
+						scs->permission = s->permission;
+						scs->zone_id = s->zone_id;
+						scs->message_string_id = 1427; //CONSENT_GIVEN
+						scs->corpse_id = s->corpse_id;
+						zs = ZSList::Instance()->FindByZoneID(cle_reply->zone());
+						if (zs) {
+							zs->SendPacket(reply);
+							// Sends packet to owner so they get the success message. If this fails, consent will still occur the owner just won't get a message.
+							LogInfo("Sent consent packet from player {} to player {} in zone {}.", s->ownername, s->grantname, cle->zone());
+						}
+						safe_delete(reply);
+					}
+				}
+			}
+
+			if (!success) {
+				// Sends packet back to owner so they can save the consent to the DB. (Granted player is not online or doesn't exist.)
+				auto reply = new ServerPacket(ServerOP_Consent_Response, sizeof(ServerOP_Consent_Struct));
+				auto scs = (ServerOP_Consent_Struct*)reply->pBuffer;
+				strcpy(scs->grantname, s->grantname);
+				strcpy(scs->ownername, s->ownername);
+				scs->permission = s->permission;
+				scs->zone_id = s->zone_id;
+				scs->message_string_id = 101; //TARGET_NOT_FOUND
+				scs->corpse_id = s->corpse_id;
+				zs = ZSList::Instance()->FindByZoneID(s->zone_id);
+				if (zs) {
+					zs->SendPacket(reply);
+					LogInfo("ServerOP_Consent: send consent offline response back to player {} in zone {}.", s->ownername, zs->GetZoneName());
+				}
+				else {
+					LogInfo("ServerOP_Consent: Unable to locate zone record for zone id {} in zoneserver list for ServerOP_Consent_Response operation.", s->zone_id);
+				}
+				safe_delete(reply);
+			}
+			break;
+		}
+		case ServerOP_Consent_Response: {
+			// This just relays the packet back to the owner's zone. 
+			auto s = (ServerOP_Consent_Struct*) pack->pBuffer;
+			ZoneServer *zs = ZSList::Instance()->FindByZoneID(s->zone_id);
+			if (zs) {
+				zs->SendPacket(pack);
+			}
+			else {
+				LogInfo("Unable to locate zone record for zone id {} in zoneserver list for ServerOP_Consent_Response operation.", s->zone_id);
+			}
+			break;
+		}
+		case ServerOP_ConsentDeny: {
+			if (pack->size != sizeof(ServerOP_ConsentDeny_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_ConsentDenyByID: {
+			if (pack->size != sizeof(ServerOP_ConsentDenyByID_Struct)) {
+				LogError("ServerOP_ConsentDenyByID wrong struct size. Got: [{}]", pack->size);
+				break;
+			}
+
+			auto s = (ServerOP_ConsentDenyByID_Struct*)pack->pBuffer;
+
+			LinkedList<ConsentDenied_Struct*> purged_consent;
+			database.ClearAllConsented(s->ownername, s->corpse_id, &purged_consent);
+
+			//Creates a packet telling each player their consent has expired, and if they're online also updates their consent_list.
+			LinkedListIterator<ConsentDenied_Struct*> iterator(purged_consent);
+			iterator.Reset();
+			while (iterator.MoreElements()) {
+				ConsentDenied_Struct *cd = iterator.GetData();
+				ClientListEntry *cle = ClientList::Instance()->FindCharacter(cd->gname);
+				if (cle) {
+					char gname[64];
+					strncpy(gname, cle->name(), 64);
+					ServerPacket* scs_pack = new ServerPacket(ServerOP_Consent_Response, sizeof(ServerOP_Consent_Struct));
+					auto scs = (ServerOP_Consent_Struct*)scs_pack->pBuffer;
+					strcpy(scs->grantname, gname);
+					strcpy(scs->ownername, cd->oname);
+					scs->permission = 0;
+					scs->message_string_id = 2103; //You have been denied permission to drag %1's corpse.
+					scs->corpse_id = cd->corpse_id;
+
+					LogInfo("Created ServerOP_Consent_Response packet. Owner: {} Granted: {} CorpseID: {}", scs->ownername, scs->grantname, scs->corpse_id);
+					ZoneServer* zs = ZSList::Instance()->FindByZoneID(cle->zone());
+					if (zs) {
+						scs->zone_id = zs->GetZoneID();
+						zs->SendPacket(scs_pack);
+					}
+
+					safe_delete(scs_pack);
+				}
+				else {
+					LogInfo("Granted player {} not found to send denied consent message.", cd->gname);
+				}
+
+				iterator.Advance();
+			}
+
+			purged_consent.Clear();
+			break;
+		}
+		case ServerOP_QGlobalUpdate: {
+			if (pack->size != sizeof(ServerQGlobalUpdate_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_QGlobalDelete: {
+			if (pack->size != sizeof(ServerQGlobalDelete_Struct)) {
+				break;
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_LSAccountUpdate: {
+			LogInfo("Received ServerOP_LSAccountUpdate packet from zone");
+			LoginServerList::Instance()->SendAccountUpdate(pack);
+			break;
+		}
+		case ServerOP_UCSServerStatusRequest:
+		{
+			auto ucsss = (UCSServerStatus_Struct*)pack->pBuffer;
+			auto zs = ZSList::Instance()->FindByPort(ucsss->port);
+			if (!zs)
+				break;
+			auto outapp = new ServerPacket(ServerOP_UCSServerStatusReply, sizeof(UCSServerStatus_Struct));
+			ucsss = (UCSServerStatus_Struct*)outapp->pBuffer;
+			ucsss->available = (UCSServerAvailable_ ? 1 : 0);
+			ucsss->timestamp = Timer::GetCurrentTime();
+			zs->SendPacket(outapp);
+			safe_delete(outapp);
+			break;
+		}
+		case ServerOP_DiscordWebhookMessage: {
+			UCSConnection::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_QueryServGeneric:{
+			QueryServConnection::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_CZMessagePlayer:
+		case ServerOP_CZSignalClient:
+		case ServerOP_CZSignalClientByName:
+		case ServerOP_DepopAllPlayersCorpses:
+		case ServerOP_DepopPlayerCorpse:
+		case ServerOP_GuildRankUpdate:
+		case ServerOP_ItemStatus:
+		case ServerOP_KillPlayer:
+		case ServerOP_OOCMute:
+		case ServerOP_SpawnStatusChange:
+		case ServerOP_UpdateSpawn:
+		case ServerOP_Weather:
+		case ServerOP_ZonePlayer: {
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_ServerReloadRequest: {
+			auto o = (ServerReload::Request *)pack->pBuffer;
+			ZSList::Instance()->SendServerReload((ServerReload::Type)o->type, pack->pBuffer);
+			break;
+		}
+		case ServerOP_CZSignalNPC: {
+			auto s = (CZNPCSignal_Struct*)pack->pBuffer;
+			uint32 zone_id = s->npctype_id / 1000u;						// NPC IDs have the zone IDs in them.  who cares about pets
+			ZoneServer *zs = ZSList::Instance()->FindByZoneID(zone_id);
+			if (zs) {
+				zs->SendPacket(pack);
+			}
+			break;
+		}
+		case ServerOP_CZSetEntityVariableByNPCTypeID: {
+			auto s = (CZSetEntVarByNPCTypeID_Struct*)pack->pBuffer;
+			uint32 zone_id = s->npctype_id / 1000u;
+			ZoneServer *zs = ZSList::Instance()->FindByZoneID(zone_id);
+			if (zs) {
+				zs->SendPacket(pack);
+			}
+			break;
+		}
+		case ServerOP_Soulmark: {
+			auto sss = (ServerRequestSoulMark_Struct*)pack->pBuffer;
+			ClientListEntry *cle = ClientList::Instance()->FindCharacter(sss->name);
+			if (!cle || cle && !cle->Server()) {
+				break;
+			}
+
+			std::vector<SoulMarkEntry_Struct> vec;
+			database.LoadSoulMarksForClient(database.GetCharacterID(sss->entry.interrogatename), vec);
+
+			if (!vec.empty()) {
+				std::vector<SoulMarkEntry_Struct>::iterator it = vec.begin();
+				int i = 0;
+				while (it != vec.end() && i < 12) {
+					sss->entry.entries[i] = (*it);
+					i++;
+					it++;
+				}
+				vec.clear();
+				cle->Server()->SendPacket(pack);
+			}
+			break;
+		}
+		case ServerOP_ChangeSharedMem: {
+			std::string hotfix_name = std::string((char*)pack->pBuffer);
+
+			LogInfo("Loading items...");
+			if (!database.LoadItems(hotfix_name)) {
+				LogInfo("Error: Could not load item data. But ignoring");
+			}
+
+			ZSList::Instance()->SendPacket(pack);
+			break;
+		}
+		case ServerOP_RequestTellQueue: {
+			auto rtq = (ServerRequestTellQueue_Struct*)pack->pBuffer;
+			ClientListEntry *cle = ClientList::Instance()->FindCharacter(rtq->name);
+			if (!cle || cle->TellQueueEmpty()) {
+				break;
+			}
+
+			cle->ProcessTellQueue();
+			break;
+		}
+		case ServerOP_BootDownZones: {
+			auto s = (ServerDownZoneBoot_struct*)pack->pBuffer;
+			std::string query = StringFormat("SELECT zone FROM launcher_zones WHERE enabled = 1");
+			auto results = database.QueryDatabase(query);
+			if (!results.Success()) {
+				LogError("BootDownZones: [{}]", results.ErrorMessage().c_str());
+				break;
+			}
+
+			for (auto row = results.begin(); row != results.end(); ++row) {
+				std::string zone_name = row[0];
+				ZoneServer *zs = ZSList::Instance()->FindByName(zone_name.c_str());
+				if (zs == nullptr) {
+					uint32 zoneserverid = ZSList::Instance()->GetAvailableZoneID();
+					if (zoneserverid == 0) {
+						break;
+					}
+
+					ZSList::Instance()->SOPZoneBootup(s->adminname, zoneserverid, zone_name.c_str(), true);
+				}
+			}
+
+			break;
+		}
+		default: {
+			LogInfo("Unknown ServerOPcode from zone {:#04x}, size [{}]", pack->opcode, pack->size);
+			DumpPacket(pack->pBuffer, pack->size);
+			break;
+		}
+	}
+}
+
+void ZoneServer::SendEmoteMessage(const char* to, uint32 to_guilddbid, int16 to_minstatus, uint32 type, const char* message, ...) {
+	if (!message) {
+		return;
+	}
+
+	va_list argptr;
+	char buffer[1024];
+
+	va_start(argptr, message);
+	vsnprintf(buffer, sizeof(buffer), message, argptr);
+	va_end(argptr);
+	SendEmoteMessageRaw(to, to_guilddbid, to_minstatus, type, buffer);
+}
+
+void ZoneServer::SendEmoteMessageRaw(const char* to, uint32 to_guilddbid, int16 to_minstatus, uint32 type, const char* message) {
+	if (!message) {
+		return;
+	}
+
+	auto pack = new ServerPacket;
+
+	pack->opcode = ServerOP_EmoteMessage;
+	pack->size = sizeof(ServerEmoteMessage_Struct) + strlen(message) + 1;
+	pack->pBuffer = new uchar[pack->size];
+	memset(pack->pBuffer, 0, pack->size);
+	auto sem = (ServerEmoteMessage_Struct*)pack->pBuffer;
+
+	if (to != 0) {
+		strcpy((char*)sem->to, to);
+	}
+	else {
+		sem->to[0] = 0;
+	}
+
+	sem->guilddbid = to_guilddbid;
+	sem->minstatus = to_minstatus;
+	sem->type = type;
+	strcpy(&sem->message[0], message);
+
+	SendPacket(pack);
+	delete pack;
+}
+
+void ZoneServer::SendGroupIDs() {
+	auto pack = new ServerPacket(ServerOP_GroupIDReply, sizeof(ServerGroupIDReply_Struct));
+	ServerGroupIDReply_Struct* sgi = (ServerGroupIDReply_Struct*)pack->pBuffer;
+	ZSList::Instance()->NextGroupIDs(sgi->start, sgi->end);
+	SendPacket(pack);
+	delete pack;
+}
+
+void ZoneServer::SendKeepAlive() {
+	ServerPacket pack(ServerOP_KeepAlive, 0);
+	SendPacket(&pack);
+}
+
+void ZoneServer::ChangeWID(uint32 iCharID, uint32 iWID) {
+	auto pack = new ServerPacket(ServerOP_ChangeWID, sizeof(ServerChangeWID_Struct));
+	auto scw = (ServerChangeWID_Struct*)pack->pBuffer;
+	scw->charid = iCharID;
+	scw->newwid = iWID;
+	ZSList::Instance()->SendPacket(pack);
+	delete pack;
+}
+
+void ZoneServer::TriggerBootup(uint32 iZoneID, const char* adminname, bool iMakeStatic) {
+	is_booting_up = true;
+	zone_server_zone_id = iZoneID;
+
+	auto pack = new ServerPacket(ServerOP_ZoneBootup, sizeof(ServerZoneStateChange_struct));
+	auto* s = (ServerZoneStateChange_struct*)pack->pBuffer;
+	s->zone_server_id = zone_server_id;
+	if (adminname != 0)
+		strcpy(s->admin_name, adminname);
+
+	if (iZoneID == 0)
+		s->zone_id = this->GetZoneID();
+	else
+		s->zone_id = iZoneID;
+
+	s->is_static = iMakeStatic;
+	SendPacket(pack);
+	delete pack;
+	LSBootUpdate(iZoneID);
+}
+
+void ZoneServer::IncomingClient(Client* client) {
+	is_booting_up = true;
+	auto pack = new ServerPacket(ServerOP_ZoneIncClient, sizeof(ServerZoneIncomingClient_Struct));
+	auto s = (ServerZoneIncomingClient_Struct*)pack->pBuffer;
+	s->zoneid = GetZoneID();
+	s->wid = client->GetWID();
+	s->ip = client->GetIP();
+	s->accid = client->GetAccountID();
+	s->admin = client->GetAdmin();
+	s->charid = client->GetCharID();
+	s->lsid = client->GetLSID();
+
+	if (client->GetCLE()) {
+		s->tellsoff = client->GetCLE()->TellsOff();
+	}
+
+	strn0cpy(s->charname, client->GetCharName(), sizeof(s->charname));
+	strn0cpy(s->lskey, client->GetLSKey(), sizeof(s->lskey));
+	s->version = client->GetClientVersionBit();
+	SendPacket(pack);
+	delete pack;
+}

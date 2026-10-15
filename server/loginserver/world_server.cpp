@@ -1,0 +1,453 @@
+/*	EQEMu: Everquest Server Emulator
+	Copyright (C) 2001-2010 EQEMu Development Team (http://eqemulator.net)
+
+	This program is free software; you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation; version 2 of the License.
+
+	This program is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY except by those people which sell it, which
+	are required to give you total support for your newly bought product;
+	without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+	A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with this program; if not, write to the Free Software
+	Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
+*/
+#include "world_server.h"
+#include "login_server.h"
+#include "../common/eq_packet.h"
+#include "../common/eqemu_logsys.h"
+#include "../common/ip_util.h"
+
+extern EQEmuLogSys LogSys;
+extern LoginServer server;
+
+WorldServer::WorldServer(std::shared_ptr<EQ::Net::ServertalkServerConnection> c)
+{
+	m_connection = c;
+	m_zones_booted = 0;
+	m_players_online = 0;
+	m_server_status = 0;
+	m_server_id = 0;
+	m_server_list_type_id = 0;
+	m_server_process_type = 0;
+	m_is_server_authorized = false;
+	m_is_server_trusted = false;
+	m_is_server_logged_in = false;
+
+	c->OnMessage(ServerOP_NewLSInfo, std::bind(&WorldServer::ProcessNewLSInfo, this, std::placeholders::_1, std::placeholders::_2));
+	c->OnMessage(ServerOP_LSStatus, std::bind(&WorldServer::ProcessLSStatus, this, std::placeholders::_1, std::placeholders::_2));
+	c->OnMessage(ServerOP_UsertoWorldResp, std::bind(&WorldServer::ProcessUsertoWorldResp, this, std::placeholders::_1, std::placeholders::_2));
+	c->OnMessage(ServerOP_LSAccountUpdate, std::bind(&WorldServer::ProcessLSAccountUpdate, this, std::placeholders::_1, std::placeholders::_2));
+}
+
+WorldServer::~WorldServer()
+{
+
+}
+
+void WorldServer::Reset()
+{
+	m_zones_booted = 0;
+	m_players_online = 0;
+	m_server_status = 0;
+	m_server_id;
+	m_server_list_type_id = 0;
+	m_server_process_type = 0;
+	m_is_server_authorized = false;
+	m_is_server_logged_in = false;
+}
+
+void WorldServer::ProcessNewLSInfo(uint16_t opcode, const EQ::Net::Packet& p)
+{
+	if (p.Length() < sizeof(LoginserverNewWorldRequest))
+	{
+		LogError("Received application packet from server that had opcode ServerOP_NewLSInfo, "
+			"but was too small. Discarded to avoid buffer overrun.");
+		return;;
+	}
+
+	LogInfo("New Login Info Recieved.");
+
+	LoginserverNewWorldRequest * info = (LoginserverNewWorldRequest *)p.Data();
+	Handle_NewLSInfo(info);
+}
+
+void WorldServer::ProcessLSStatus(uint16_t opcode, const EQ::Net::Packet& p)
+{
+	if (p.Length() < sizeof(ServerLSStatus_Struct)) {
+		LogError("Recieved application packet from server that had opcode ServerOP_LSStatus, "
+			"but was too small. Discarded to avoid buffer overrun.");
+		return;
+	}
+
+	LogDebug("World Server Status Recieved.");
+
+	auto* ls_status = (ServerLSStatus_Struct*)p.Data();
+
+	LogDebug("World Server Status Update | Server [{0}] Status [{1}] Players [{2}] Zones [{3}]",
+		GetServerLongName(), ls_status->status, ls_status->num_players, ls_status->num_zones);
+
+	Handle_LSStatus(ls_status);
+}
+
+void WorldServer::ProcessUsertoWorldResp(uint16_t opcode, const EQ::Net::Packet& p)
+{
+	if (p.Length() < sizeof(UsertoWorldResponse))
+	{
+		LogError("Received application packet from server that had opcode ServerOP_UsertoWorldResp, "
+			"but was too small. Discarded to avoid buffer overrun.");
+		return;
+	}
+
+	LogInfo("User-To-World Response received.");
+
+	UsertoWorldResponse*user_to_world_response = (UsertoWorldResponse*)p.Data();
+	LogInfo("Trying to find client with user id of [{0}].", user_to_world_response->lsaccountid);
+	Client* c = server.client_manager->GetClient(user_to_world_response->lsaccountid);
+	if (c)
+	{
+		in_addr in{};
+		in.s_addr = c->GetIP();
+		std::string client_addr = inet_ntoa(in);
+		if (user_to_world_response->response > 0) {
+			SendClientAuth(client_addr, c->GetAccountName(), c->GetKey(), c->GetAccountID(), c->GetMacClientVersion());
+		}
+
+		switch (user_to_world_response->response) {
+		case UserToWorldStatusSuccess: {
+			break;
+		}
+		case UserToWorldStatusWorldUnavail: {
+			c->FatalError("\nError 1020: Your chosen World Server is DOWN.\n\nPlease select another.");
+			return;
+		}
+		case UserToWorldStatusSuspended: {
+			c->FatalError("You have been suspended from the worldserver.");
+			return;
+		}
+		case UserToWorldStatusBanned: {
+			c->FatalError("You have been banned from the worldserver.");
+			return;
+		}
+		case UserToWorldStatusWorldAtCapacity: {
+			c->FatalError("That server is full.");
+			return;
+		}
+		case UserToWorldStatusAlreadyOnline: {
+			c->FatalError("Error 1018: You currently have an active character on that EverQuest Server, please allow a minute for synchronization and try again.");
+			return;
+		}
+		case UserToWorldStatusIPLimitExceeded: {
+			c->FatalError("Error IP Limit Exceeded: \n\nYou have exceeded the maximum number of allowed IP addresses for this account.");
+			return;
+		}
+		}
+		LogInfo("Found client with user id of {0} and account name of {1}.", user_to_world_response->lsaccountid, c->GetAccountName().c_str());
+		EQApplicationPacket* outapp = new EQApplicationPacket(OP_PlayEverquestRequest, 17);
+		strncpy((char*)&outapp->pBuffer[1], c->GetKey().c_str(), c->GetKey().size());
+
+		c->SendPlayResponse(outapp);
+		delete outapp;
+	}
+	else {
+		LogError("Received User-To-World Response for [{0}] but could not find the client referenced!.", user_to_world_response->lsaccountid);
+	}
+}
+
+void WorldServer::ProcessLSAccountUpdate(uint16_t opcode, const EQ::Net::Packet& p)
+{
+	if (p.Length() < sizeof(ServerLSAccountUpdate_Struct)) {
+		LogError("Recieved application packet from server that had opcode ServerLSAccountUpdate_Struct, "
+			"but was too small. Discarded to avoid buffer overrun.");
+		return;
+	}
+
+	LogInfo("ServerOP_LSAccountUpdate packet received from: {0}", m_short_name.c_str());
+	ServerLSAccountUpdate_Struct* lsau = (ServerLSAccountUpdate_Struct*)p.Data();
+	if (m_is_server_trusted) {
+		LogInfo("ServerOP_LSAccountUpdate update processed for: {0}", lsau->useraccount);
+		string name;
+		string password;
+		string email;
+		name.assign(lsau->useraccount);
+		password.assign(lsau->userpassword);
+		email.assign(lsau->useremail);
+		server.db->UpdateLSAccountInfo(lsau->useraccountid, name, password, email);
+	}
+}
+
+void WorldServer::Handle_NewLSInfo(LoginserverNewWorldRequest *i)
+{
+	if(m_is_server_logged_in) {
+		LogError("WorldServer::Handle_NewLSInfo called but the login server was already marked as logged in, aborting.");
+		return;
+	}
+
+	if(strlen(i->account) <= 30) {
+		m_account_name = i->account;
+	}
+	else {
+		LogError("Handle_NewLSInfo error, account name was too long.");
+		return;
+	}
+
+	if(strlen(i->password) <= 30) {
+		m_account_password = i->password;
+	}
+	else {
+		LogError("Handle_NewLSInfo error, account password was too long.");
+		return;
+	}
+
+	if(strlen(i->name) <= 200) {
+		m_long_name = i->name;
+	}
+	else {
+		LogError("Handle_NewLSInfo error, long name was too long.");
+		return;
+	}
+
+	if(strlen(i->shortname) <= 50) {
+		m_short_name = i->shortname;
+	}
+	else {
+		LogError("Handle_NewLSInfo error, short name was too long.");
+		return;
+	}
+
+	if(strlen(i->local_address) <= 125)	{
+		if(strlen(i->local_address) == 0) {
+			LogError("Handle_NewLSInfo error, local address was null, defaulting to localhost");
+			m_local_ip = "127.0.0.1";
+		}
+		else {
+			m_local_ip = i->local_address;
+		}
+	}
+	else {
+		LogError("Handle_NewLSInfo error, local address was too long.");
+		return;
+	}
+
+	if(strlen(i->remote_address) <= 125) {
+		if(strlen(i->remote_address) == 0) {
+			m_remote_ip_address = GetConnection()->Handle()->RemoteIP();
+			LogError("Handle_NewLSInfo error, remote address was null, defaulting to stream address %s.", m_remote_ip_address.c_str());
+		}
+		else {
+			m_remote_ip_address = i->remote_address;
+		}
+	}
+	else {
+		m_remote_ip_address = GetConnection()->Handle()->RemoteIP();
+		LogError("Handle_NewLSInfo error, remote address was too long, defaulting to stream address %s.", m_remote_ip_address.c_str());
+	}
+
+	if(strlen(i->serverversion) <= 64) {
+		m_version = i->serverversion;
+	}
+	else {
+		LogError("Handle_NewLSInfo error, server version was too long.");
+		return;
+	}
+
+	if(strlen(i->protocolversion) <= 25) {
+		m_protocol = i->protocolversion;
+	}
+	else {
+		LogError("Handle_NewLSInfo error, protocol version was too long.");
+		return;
+	}
+
+	m_server_process_type = i->servertype;
+	m_is_server_logged_in = true;
+
+	if(server.options.IsRejectingDuplicateServers()) {
+		if(server.server_manager->ServerExists(m_long_name, m_short_name, this)) {
+			LogError("World tried to login but there already exists a server that has that name.");
+			return;
+		}
+	}
+	else {
+		if(server.server_manager->ServerExists(m_long_name, m_short_name, this)) {
+			LogError("World tried to login but there already exists a server that has that name.");
+			server.server_manager->DestroyServerByName(m_long_name, m_short_name, this);
+		}
+	}
+
+	if(!server.options.IsUnregisteredAllowed())	{
+		if(m_account_name.size() > 0 && m_account_password.size() > 0) {
+			unsigned int s_id = 0;
+			unsigned int s_list_type = 0;
+			unsigned int s_trusted = 0;
+			std::string s_desc;
+			std::string s_list_desc;
+			std::string s_acct_name;
+			std::string s_acct_pass;
+			if(server.db->GetWorldRegistration(m_long_name, m_short_name, s_id, s_desc, s_list_type, s_trusted, s_list_desc, s_acct_name, s_acct_pass)) {
+				if(s_acct_name.size() == 0 || s_acct_pass.size() == 0) {
+					LogInfo("Server [{0}]([{1}]) successfully logged into account that had no user/password requirement.",
+						m_long_name.c_str(), m_short_name.c_str());
+					m_is_server_authorized = true;
+					SetServerId(s_id);
+					m_server_list_type_id = s_list_type;
+					m_server_description = s_desc;
+				}
+				else if(s_acct_name.compare(m_account_name) == 0 && s_acct_pass.compare(m_account_password) == 0) {
+					LogInfo("Server [{0}]({1}) successfully logged in.",
+						m_long_name.c_str(), m_short_name.c_str());
+					m_is_server_authorized = true;
+					SetServerId(s_id);
+					m_server_list_type_id = s_list_type;
+					m_server_description = s_desc;
+					if(s_trusted) {
+						LogInfo("ServerOP_LSAccountUpdate sent to world");
+						m_is_server_trusted = true;
+						auto outapp = new ServerPacket(ServerOP_LSAccountUpdate, 0);
+						m_connection->SendPacket(outapp);
+						safe_delete(outapp);
+					}
+				}
+				else {
+					LogInfo("Server [{0}]([{1}]) attempted to log in but account and password did not match the entry in the database, and only"
+						" registered servers are allowed.", m_long_name.c_str(), m_short_name.c_str());
+					return;
+				}
+			}
+			else {
+				LogInfo("Server [{0}]([{1}]) attempted to log in but database couldn't find an entry and only registered servers are allowed.",
+					m_long_name.c_str(), m_short_name.c_str());
+				return;
+			}
+		}
+		else {
+			LogInfo("Server [{0}]([{1}]) did not attempt to log in but only registered servers are allowed.",
+				m_long_name.c_str(), m_short_name.c_str());
+			return;
+		}
+	}
+	else {
+		unsigned int server_id = 0;
+		unsigned int server_list_type = 0;
+		unsigned int is_server_trusted = 0;
+		std::string server_description;
+		std::string server_list_description;
+		std::string server_account_name;
+		std::string server_account_password;
+
+
+		if(server.db->GetWorldRegistration(
+			m_long_name,
+			m_short_name,
+			server_id, 
+			server_description, 
+			server_list_type, 
+			is_server_trusted, 
+			server_list_description, 
+			server_account_name, 
+			server_account_password)) 
+		{
+			
+			if(m_account_name.size() > 0 && m_account_password.size() > 0) {
+				if(server_account_name.compare(m_account_name) == 0 && server_account_password.compare(m_account_password) == 0) {
+					LogInfo("Server [{0}]([{1}]) successfully logged in.", m_long_name.c_str(), m_short_name.c_str());
+					m_is_server_authorized = true;
+					SetServerId(server_id);
+					m_server_list_type_id = server_list_type;
+					m_server_description = server_description;
+
+					if(is_server_trusted) {
+						LogInfo("ServerOP_LSAccountUpdate sent to world");
+						is_server_trusted = true;
+						auto outapp = new ServerPacket(ServerOP_LSAccountUpdate, 0);
+						m_connection->SendPacket(outapp);
+						safe_delete(outapp);
+					}
+				}
+				else {
+					// this is the first of two cases where we should deny access even if unregistered is allowed
+					LogInfo("Server [{0}]([{1}]) attempted to log in but account and password did not match the entry in the database.",
+						m_long_name.c_str(), m_short_name.c_str());
+				}
+			}
+			else {
+				if(server_account_name.size() > 0 || server_account_password.size() > 0) {
+					// this is the second of two cases where we should deny access even if unregistered is allowed
+					LogInfo("Server  [{0}]([{1}]) did not attempt to log in but this server requires a password.",
+						m_long_name.c_str(), m_short_name.c_str());
+				}
+				else {
+					LogInfo("Server  [{0}]([{1}]) did not attempt to log in but unregistered servers are allowed.",
+						m_long_name.c_str(), m_short_name.c_str());
+					m_is_server_authorized = true;
+					SetServerId(server_id);
+					m_server_list_type_id = 0;
+				}
+			}
+		}
+		else {
+			LogInfo("Server [{0}]([{1}]) attempted to log in but database couldn't find an entry but unregistered servers are allowed.",
+				m_long_name.c_str(), m_short_name.c_str());
+			if(server.db->CreateWorldRegistration(m_long_name, m_short_name, server_id)) {
+				m_is_server_authorized = true;
+				SetServerId(server_id);
+				m_server_list_type_id = 0;
+			}
+		}
+	}
+
+	server.db->UpdateWorldRegistration(GetServerId(), m_long_name, GetConnection()->Handle()->RemoteIP());
+
+	if (m_is_server_authorized)
+	{
+		server.client_manager->UpdateServerList();
+	}
+}
+
+void WorldServer::Handle_LSStatus(ServerLSStatus_Struct *s)
+{
+	m_players_online = s->num_players;
+	m_zones_booted = s->num_zones;
+	m_server_status = s->status;
+}
+
+void WorldServer::SendClientAuth(std::string ip, std::string account, std::string key, unsigned int account_id, uint8 version)
+{
+	auto outapp = new ServerPacket(ServerOP_LSClientAuth, sizeof(ClientAuth));
+	ClientAuth* client_auth = (ClientAuth*)outapp->pBuffer;
+
+	client_auth->loginserver_account_id = account_id;
+	strncpy(client_auth->account_name, account.c_str(), account.size() > 30 ? 30 : account.size());
+	strncpy(client_auth->key, key.c_str(), 10);
+	client_auth->lsadmin = 0;
+	client_auth->is_world_admin = 0;
+	client_auth->ip_address = inet_addr(ip.c_str());
+	client_auth->version = version;
+	
+	std::string client_address(ip);
+	std::string world_address(m_connection->Handle()->RemoteIP());
+
+	if(client_address.compare(world_address) == 0) {
+		client_auth->is_client_from_local_network = 1;
+	}
+	else if (IpUtil::IsIpInPrivateRfc1918(client_address)) {
+		LogInfo("Client is authenticating from a local address [{0}]", client_address);
+		client_auth->is_client_from_local_network = 1;
+	}
+	else {
+		client_auth->is_client_from_local_network = 0;
+	}
+
+	m_connection->SendPacket(outapp);
+
+	LogNetcode(
+		"[Size: [{}] [{}]", 
+		outapp->size, 
+		DumpServerPacketToString(outapp)
+	);
+
+	safe_delete(outapp);
+}

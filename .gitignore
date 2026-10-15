@@ -1,0 +1,20 @@
+# Build output
+/server/build*/
+
+# Native runtime dir (assembled from build output + config, see CLAUDE.md)
+/runtime/
+
+# Stray in-source CMake/compile output
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+*.o
+
+# Test runner artifacts (build/bin/tests writes these to cwd)
+test_output.txt
+testfile.txt
+
+# Editors
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,4 @@
+.git
+server/build*
+runtime
+**/*.swp
