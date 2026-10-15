@@ -110,7 +110,32 @@ Used by both Docker and the native runtime.
 - Ports: login 6000/udp and 5998, world 9000, ucs 7778/udp, zones 7000-7400, mariadb 3306.
 - The user isn't in the `docker` group, so docker commands need `sudo` (the user runs them).
 
-## Native runtime
+## Native runtime (`native/`)
 
-Not set up yet. The plan is to mirror `init.sh` and `entrypoint.sh` into a gitignored `runtime/` dir at the repo
-root, with `runtime/Maps` symlinked to `../Maps`. That needs `mariadb-server`, `mariadb-client` and `unzip`.
+These scripts mirror `docker/eqmacemu/init.sh` and `entrypoint.sh`. Shared settings (paths, DB credentials,
+process matching) live in `native/common.sh`. Extra apt packages: `mariadb-server mariadb-client unzip`.
+
+| Script | What it does |
+|--------|--------------|
+| `sudo mariadb < native/db-root-setup.sql` | **One time, run by the user.** Creates DB `peq` and user `peq`@localhost/127.0.0.1 (`peqpass`), with rights on `peq.*` only |
+| `native/db-import.sh [--force]` | Unzips the dump and imports it in the same order as `init.sh`, plus `docker/config/db/local/*.sql` and the two missing `git/required` files. Takes about 20s and gives 176 tables. Refuses if `peq` has tables; `--force` **drops `peq`** (destroys accounts and characters) |
+| `native/prep.sh` | Builds the gitignored `runtime/`: symlinks to the binaries in `server/build/bin`, plus `quests` and `Maps` (from `MAPS_DIR`, default `../Maps`), copies of the `*.conf` files, and config from `docker/config/` with `launcher.exe` set to the absolute `zone` path. Re-run after editing `docker/config/*`, because it overwrites the config |
+| `native/start.sh` | Checks mariadb, runs `shared_memory` (waits for it to finish), then starts `loginserver`, `world`, `eqlaunch dynzone1`, `eqlaunch boats`, `queryserv` and `ucs` with nohup |
+| `native/status.sh` | Lists running server processes and their listening ports |
+| `native/stop.sh` | Stops the launchers first (so zones don't respawn), then zones, then everything else. SIGTERM, then SIGKILL after 10s |
+| `native/gm.sh <account>` | Sets account status to 255. The account is created on first login |
+
+- Processes are matched by executable path (`/proc/<pid>/exe` == `server/build/bin/<name>`), so the
+  scripts never touch processes from other checkouts.
+- Because the binaries are symlinked, a rebuild takes effect on the next `stop.sh`/`start.sh`, with no need to re-run prep.
+- The servers find config through the **working directory** (`File::FindEqemuConfigPath` checks cwd, then `..`),
+  so they must run from `runtime/`. `start.sh` takes care of that.
+- Logs: console output goes to `runtime/logs/console/<name>.log`. The servers' own logs go to `runtime/logs/<name>_<pid>.log`
+  and `runtime/logs/zone/`. Crash dumps go to `runtime/logs/crashes/`.
+- A healthy start takes about 30s. Zones launch about 2s apart: `dynzone1` has 10 dynamic zones (ports 7000+) and
+  `boats` has 12 fixed-port zones (7375-7386), so 22 zone processes in total. World logging
+  `Failed to get zone_name [dynamic_NN]` is normal. The DB also defines launchers `zone1-3` and `dynzone2`,
+  but like Docker we don't start them.
+- Client: point `eqhosts.txt` at `127.0.0.1:6000`, or the VM's IP for LAN play (that also needs `address`/`localaddress`
+  in `eqemu_config.json` and `network_ip` in `login.json` changed). Any username and password works: the first login
+  auto-creates the account, so enter the password twice.
