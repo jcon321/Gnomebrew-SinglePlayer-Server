@@ -1,4 +1,5 @@
 #include "reliable_stream_connection.h"
+#include "tcp_server.h"
 #include "../event/event_loop.h"
 #include "../data_verification.h"
 #include "crc32.h"
@@ -131,7 +132,7 @@ void EQ::Net::ReliableStreamConnectionManager::Attach(uv_loop_t *loop)
 		uv_udp_init(loop, &m_socket);
 		m_socket.data = this;
 		struct sockaddr_in recv_addr;
-		uv_ip4_addr("0.0.0.0", m_options.port, &recv_addr);
+		uv_ip4_addr(DefaultListenAddress().c_str(), m_options.port, &recv_addr); // Gnomebrew: was "0.0.0.0"
 		int rc = uv_udp_bind(&m_socket, (const struct sockaddr *)&recv_addr, UV_UDP_REUSEADDR);
 
 		rc = uv_udp_recv_start(

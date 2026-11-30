@@ -7,6 +7,7 @@
 #endif
 
 #include "rdp.h"
+#include "rdplib.h" // Gnomebrew: rdplib_set_default_bind_address
 
 #if defined(RDPLIB_DEBUG) || defined(RDPLIB_SOURCE_FAITHFUL)
 #include <stdio.h>
@@ -63,6 +64,15 @@ static uint16_t rdplib_rdp_load_native_u16(const void *bytes);
 #endif
 
 uint16_t g_next_local_port = 1024;
+
+// Gnomebrew: rdplib_set_default_bind_address's (network byte order; 0: INADDR_ANY).
+static uint32_t rdplib_default_bind_address_be = 0;
+
+RDPLIB_API void rdplib_set_default_bind_address(uint32_t ipv4)
+{
+    rdplib_default_bind_address_be = htonl(ipv4);
+}
+
 
 uint32_t rdp_wake(rdp_t *rdp, uint32_t msg)
 {
@@ -1295,6 +1305,7 @@ static uint32_t rdp_create_internal(rdp_t **out_rdp, uint16_t local_port, uint32
         memset(&rdp->local_udp_addr, 0, sizeof(rdp->local_udp_addr));
         rdp->local_udp_addr.sin_family = AF_INET;
         rdp->local_udp_addr.sin_port = htons(local_port);
+        rdp->local_udp_addr.sin_addr.s_addr = rdplib_default_bind_address_be; // Gnomebrew: was INADDR_ANY
         err = rdplib_platform_socket_bind(rdp->udp_socket, (const uint8_t *)&rdp->local_udp_addr, sizeof(rdp->local_udp_addr));
         if (err == -1)
         {
@@ -1378,6 +1389,7 @@ static uint32_t rdp_create_internal(rdp_t **out_rdp, uint16_t local_port, uint32
             }
             memset(&rdp->trace_local_addr, 0, sizeof(rdp->trace_local_addr));
             rdp->trace_local_addr.sin_family = AF_INET;
+            rdp->trace_local_addr.sin_addr.s_addr = rdplib_default_bind_address_be; // Gnomebrew: was INADDR_ANY
             err = rdplib_platform_socket_bind(rdp->trace_socket, (const uint8_t *)&rdp->trace_local_addr, sizeof(rdp->trace_local_addr));
             if (err == -1)
             {

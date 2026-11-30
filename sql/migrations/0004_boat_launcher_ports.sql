@@ -1,3 +1,4 @@
+-- Fixed ports for the boats launcher's zones (7375-7386). Was docker/config/db/local/launcher_boats.sql.
 UPDATE `launcher_zones`
 SET `port` = CASE
   WHEN `zone` = 'erudnext' THEN 7375

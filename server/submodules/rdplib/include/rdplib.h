@@ -126,6 +126,10 @@ typedef struct rdplib_disconnect_info_t
     uint8_t icmp_source_ipv4[4];
 } rdplib_disconnect_info_t;
 
+// Gnomebrew: the IPv4 address (host byte order) endpoints created from now on bind their sockets to;
+// 0, the default, is every address (INADDR_ANY). The server sets 127.0.0.1 for single player.
+RDPLIB_API void rdplib_set_default_bind_address(uint32_t ipv4);
+
 // A runtime sets up the allocator and statistics used by every endpoint.
 RDPLIB_API int rdplib_runtime_create(rdplib_runtime_t **output, uint32_t fast_allocator_bytes);
 

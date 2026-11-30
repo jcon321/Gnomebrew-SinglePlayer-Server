@@ -22,6 +22,7 @@
 #include "strings.h"
 #include "eqemu_logsys.h"
 #include "json/json.hpp"
+#include "net/tcp_server.h"
 
 #include <iostream>
 #include <sstream>
@@ -34,6 +35,9 @@ void EQEmuConfig::parse_config() {
 	ShortName = _root["server"]["world"].get("shortname", "").asString();
 	LongName = _root["server"]["world"].get("longname", "").asString();
 	WorldAddress = _root["server"]["world"].get("address", "").asString();
+	// Gnomebrew: where every server listens (EQ::Net::DefaultListenAddress)
+	ListenAddress = _root["server"].get("listen_address", "0.0.0.0").asString();
+	EQ::Net::SetDefaultListenAddress(ListenAddress);
 	LocalAddress = _root["server"]["world"].get("localaddress", "").asString();
 	MaxClients = Strings::ToInt(_root["server"]["world"].get("maxclients", "-1").asString());
 	SharedKey = _root["server"]["world"].get("key", "").asString();

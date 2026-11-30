@@ -1,0 +1,61 @@
+{
+  "server": {
+    "listen_address": "127.0.0.1",
+    "zones": {
+      "defaultstatus": "0",
+      "ports": {
+        "low": "7000",
+        "high": "7100"
+      }
+    },
+    "qsdatabase": {
+      "host": "127.0.0.1",
+      "port": "@DB_PORT@",
+      "username": "root",
+      "password": "@DB_PASSWORD@",
+      "db": "peq"
+    },
+    "chatserver": {
+      "host": "127.0.0.1",
+      "port": "7778"
+    },
+    "mailserver": {
+      "host": "127.0.0.1",
+      "port": "7778"
+    },
+    "world": {
+      "loginserver1": {
+        "port": "5998",
+        "account": "",
+        "password": "",
+        "host": "127.0.0.1"
+      },
+      "tcp": {
+        "host": "127.0.0.1",
+        "port": "9000"
+      },
+      "key": "@WORLD_KEY@",
+      "shortname": "singleplayer",
+      "longname": "Gnomebrew Single Player",
+      "address": "127.0.0.1",
+      "localaddress": "127.0.0.1"
+    },
+    "database": {
+      "db": "peq",
+      "host": "127.0.0.1",
+      "port": "@DB_PORT@",
+      "username": "root",
+      "password": "@DB_PASSWORD@"
+    },
+    "launcher": {
+      "exe": "@ZONE_EXE@"
+    },
+    "directories": {
+      "maps": "@BUNDLE@/Maps/",
+      "quests": "@BUNDLE@/quests/",
+      "lua_modules": "@BUNDLE@/quests/lua_modules/",
+      "shared_memory": "shared/",
+      "logs": "logs/"
+    }
+  }
+}

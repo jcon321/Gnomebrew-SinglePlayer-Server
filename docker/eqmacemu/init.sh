@@ -23,14 +23,8 @@ for f in login_tables_*.sql; do mariadb --database=peq -e "source $f"; done
 echo "Sourcing player_tables..."
 for f in player_tables_*.sql; do mariadb --database=peq -e "source $f"; done
 
-echo "Sourcing local development scripts"
-cd /config/db/local && for f in *.sql; do mariadb --database=peq -e "source $f"; done
-
-# Required updates that aren't in the main dump yet; one day they may be and this will break
-echo "Sourcing required updates missing from dump"
-cd /src/utils/sql/git/required
-for f in 2025_05_26_Add_Detail_Player_Event_Logging.sql 2025_07_05_player_event_logs_table.sql; do mariadb --database=peq -e "source $f"; done
-
+echo "Applying /sql/migrations (the repo's sql/)"
+/sql/migrate.sh --database=peq
 
 echo "Preparing environment"
 cd /

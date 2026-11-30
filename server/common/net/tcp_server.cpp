@@ -1,6 +1,8 @@
 #include "tcp_server.h"
 #include "../event/event_loop.h"
 
+#include <rdplib.h>
+
 void on_close_tcp_server_handle(uv_handle_t* handle) {
 	delete (uv_tcp_t *)handle;
 }
@@ -20,7 +22,32 @@ int EQ::Net::TCPServer::Listen(int port, bool ipv6, std::function<void(std::shar
 		return Listen("::", port, ipv6, cb);
 	}
 
-	return Listen("0.0.0.0", port, ipv6, cb);
+	return Listen(DefaultListenAddress(), port, ipv6, cb);
+}
+
+namespace
+{
+	std::string &ListenAddressSetting()
+	{
+		static std::string address = "0.0.0.0";
+		return address;
+	}
+}
+
+void EQ::Net::SetDefaultListenAddress(const std::string &addr)
+{
+	ListenAddressSetting() = addr.empty() ? "0.0.0.0" : addr;
+	// The client connections (rdplib's UDP endpoints) bind there too.
+	sockaddr_in parsed{};
+	uint32_t ipv4 = 0;
+	if (uv_ip4_addr(ListenAddressSetting().c_str(), 0, &parsed) == 0)
+		ipv4 = ntohl(parsed.sin_addr.s_addr);
+	rdplib_set_default_bind_address(ipv4);
+}
+
+const std::string &EQ::Net::DefaultListenAddress()
+{
+	return ListenAddressSetting();
 }
 
 int EQ::Net::TCPServer::Listen(const std::string &addr, int port, bool ipv6, std::function<void(std::shared_ptr<TCPConnection>)> cb)

@@ -1,0 +1,76 @@
+# Builds the server for Windows and packages the single player bundle Gnomebrew downloads
+# (singleplayer/package.ps1). A v* tag publishes it as that tag's GitHub release; a manual run
+# (Actions > Run workflow) only keeps it as the run's artifact, to try before tagging.
+#
+# After a release: put the printed sha256 and sizes into Gnomebrew's singleplayer/singleplayer.ini.
+
+name: Single player bundle (Windows)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read pinned versions
+        id: pins
+        shell: pwsh
+        run: |
+          $ini = Get-Content singleplayer/versions.ini
+          $repo = ($ini | Select-String '^repository=(.+)$').Matches[0].Groups[1].Value.Trim()
+          $commit = ($ini | Select-String '^commit=(.+)$').Matches[0].Groups[1].Value.Trim()
+          "maps_repository=$repo" >> $env:GITHUB_OUTPUT
+          "maps_commit=$commit" >> $env:GITHUB_OUTPUT
+
+      - name: Check out Maps at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pins.outputs.maps_repository }}
+          ref: ${{ steps.pins.outputs.maps_commit }}
+          path: Maps
+
+      - name: Cache the vcpkg export and MariaDB download
+        uses: actions/cache@v4
+        with:
+          path: |
+            server/vcpkg/*.zip
+            dist/cache
+          key: deps-${{ hashFiles('server/CMakeLists.txt', 'singleplayer/versions.ini') }}
+
+      - name: Build
+        shell: pwsh
+        run: ./windows/build.ps1
+
+      - name: Package
+        shell: pwsh
+        run: ./singleplayer/package.ps1 -Version "${{ github.ref_name }}" -MapsDir Maps
+
+      - name: Keep the bundle as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gnomebrew-sp-server-${{ github.ref_name }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          compression-level: 0
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Single player server $tag" --notes "Windows bundle for Gnomebrew's Single Player. SHA-256 in the .sha256 file."
+          }
+          gh release upload $tag (Get-ChildItem dist/*.zip, dist/*.sha256) --clobber

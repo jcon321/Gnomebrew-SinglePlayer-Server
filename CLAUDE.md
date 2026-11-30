@@ -2,14 +2,25 @@
 
 # Gnomebrew Single Player Server
 
-EQMacEmu server stack in one repo: an EverQuest emulator for the Al'kabor (Mac client) era,
-forked from EQEmu. C++20 with CMake. See `README.md` for the layout and where each part came from.
+EQMacEmu server stack in one repo (GitHub `jcon321/Gnomebrew-SinglePlayer-Server`): an EverQuest
+emulator for the Al'kabor (Mac client) era, forked from EQEmu. C++20 with CMake. See `README.md`
+for the layout and where each part came from. It has two jobs, and both have to keep working:
+
+- **A standalone server**: the native Linux build and `native/` scripts, and the Docker image.
+- **Gnomebrew's Single Player**: a Windows build packaged with MariaDB, quests and Maps into one zip,
+  released on GitHub, which Gnomebrew (`../my-client`, its `singleplayer/`) downloads and runs on
+  127.0.0.1. `singleplayer/README.md` is the bundle's layout and the contract with the launcher.
 
 ```
-server/   C++ source (CMakeLists.txt here). Build dir: server/build/ (gitignored)
-quests/   Lua quest scripts, one dir per zone short name
-docker/   eqmacemu/ (game server image), takpphpeditor/ (web DB editor image), config/ (shared runtime config + local SQL)
-../Maps/  NOT in this repo: a separate git clone of https://github.com/EQMacEmu/Maps next to the repo
+server/        C++ source (CMakeLists.txt here). Build dir: server/build/ (gitignored)
+quests/        Lua quest scripts, one dir per zone short name
+sql/           migrations/ (ours, applied once each) and migrate.sh (their runner)
+native/        Linux scripts: setup, start/stop/status, migrate, gm
+docker/        eqmacemu/ (game server image), takpphpeditor/ (web DB editor image), config/ (shared runtime config)
+windows/       build.ps1: the Windows (MSVC) build into server/build-win/
+singleplayer/  the single player bundle: config templates, package.ps1, versions.ini, linux-test-bundle.sh
+.github/workflows/singleplayer-windows.yml   builds and releases the bundle on a v* tag
+../Maps/       NOT in this repo: a separate git clone of https://github.com/EQMacEmu/Maps next to the repo
 ```
 
 `server/`, `quests/` and `docker/` are snapshots of upstream repos with no upstream history, so
@@ -17,9 +28,16 @@ there's nothing to `git submodule update` or `git subtree pull`. `server/submodu
 recastnavigation, rdplib, cereal, glm, websocketpp) are plain vendored files.
 
 **Maps** (`../Maps`) is the one exception. It's a real git repo that tracks upstream (update with
-`git -C ../Maps pull`). Never copy it into this repo. The server must see it as a directory named
-`Maps` (capital M, hard-coded in `EQEmuConfig::MapDir`) in its runtime dir, which means a symlink to `../Maps`
-natively and a copy to `/Maps` in Docker.
+`git -C ../Maps pull`). Never copy it into this repo. The server finds it at
+`server.directories.maps` in `eqemu_config.json` (default `Maps/` in its runtime dir, absolute
+paths work too), so natively it's a `Maps` symlink to `../Maps`, in Docker a copy at `/Maps`, and
+in the single player bundle an absolute path (Windows can't count on symlinks).
+
+**Local changes to `server/`** are marked `Gnomebrew:` in the code; keep them when merging upstream.
+For single player: `server.listen_address` (where every listener binds: `EQ::Net::SetDefaultListenAddress`
+in `common/net/tcp_server.*`, set from `EQEmuConfig::parse_config`; libuv's UDP in
+`reliable_stream_connection.cpp`; rdplib's UDP endpoints through `rdplib_set_default_bind_address`
+in `submodules/rdplib`). Unset, it's 0.0.0.0 as upstream.
 
 ## Environment
 
@@ -93,18 +111,32 @@ Used by both Docker and the native runtime.
 - `eqemu_config.json`: DB `peq` on 127.0.0.1:3306 with user `peq`/`peqpass`. `server.launcher.exe` must point
   at the real `zone` binary (Docker's `init.sh` rewrites it to `/src/build/bin/zone`).
 - `login.json`: loginserver config (client connects to `127.0.0.1:6000`)
-- `db/local/*.sql`: local-dev extras sourced after the dump (account auto-create on login, boat launcher)
+
+The single player config is separate: `singleplayer/config/*.json`, with `@TOKENS@` the launcher
+fills in, `listen_address` 127.0.0.1 and absolute `directories`.
+
+## Migrations (`sql/`)
+
+Our own list, not upstream's `server/utils/sql/git/required` (which isn't kept up properly): a
+required change goes into `sql/migrations/NNNN_name.sql`, numbered after the last. `sql/migrate.sh
+<mariadb args> <db>` applies the ones a database hasn't had, in name order, and records each in
+`gnomebrew_migrations`. Each has to be safe to run again (`ADD COLUMN IF NOT EXISTS`, `CREATE TABLE
+IF NOT EXISTS`, `INSERT IGNORE`...), since a failed one is retried from the top. The native import,
+Docker's `init.sh` and Gnomebrew's launcher all apply them; `native/migrate.sh` brings an existing
+native database up to date (safe any time). 0001-0002 are the two `git/required` files the dump
+lacks, 0003-0004 were `docker/config/db/local/` (login account defaults, boat ports), 0005 adds the
+`singleplayer` launcher (3 dynamic zones).
 
 ## Docker (`docker/eqmacemu/`)
 
 - `build.sh [q]` builds `eqmacemu/eqmacemu:latest` (or `:q-latest` with client checksums disabled).
-  The build context is the **repo root**, and the Dockerfile copies `server/`, `quests/` and `docker/config/`.
+  The build context is the **repo root**, and the Dockerfile copies `server/`, `quests/`, `docker/config/` and `sql/`.
   `.dockerignore` keeps `server/build*` and `.git` out of the context. Maps come in as a **named build
   context** (`--build-context maps="$MAPS_DIR"`, default `../Maps`) via `COPY --from=maps --exclude=.git`,
   so the Maps repo's own `.git` (about 350MB) stays out of the image. `--exclude` needs a recent BuildKit (Docker 29 here).
 - `init.sh` (runs at image build): imports the dump in this order: `alkabor_*`, `data_tables_*`,
-  `login_tables_*`, `player_tables_*`. Then it imports `config/db/local/*.sql` and two `git/required` files that
-  are missing from the dump (2025_05_26 and 2025_07_05 player event logs). Finally it assembles the
+  `login_tables_*`, `player_tables_*`. Then it applies `sql/migrations` (`/sql/migrate.sh`; the
+  Dockerfile copies `sql/` to `/sql`). Finally it assembles the
   runtime in `/src/build/bin` (logs/, shared/, Maps and quests symlinks, `*.conf`, config json).
   **It drops and recreates `peq`.**
 - `entrypoint.sh` start order: mariadb, then `shared_memory` (let it finish), then `loginserver`, `world`,
@@ -122,7 +154,7 @@ process matching) live in `native/common.sh`. Extra apt packages: `mariadb-serve
 | Step | What it does |
 |------|--------------|
 | `sudo mariadb < native/init/1-db-root-setup.sql` | **Run by the user (needs root).** Creates DB `peq` and user `peq`@localhost/127.0.0.1 (`peqpass`), with rights on `peq.*` only |
-| `native/init/2-db-import.sh [--force]` | Unzips the dump and imports it in the same order as `init.sh`, plus `docker/config/db/local/*.sql` and the two missing `git/required` files. Takes about 20s and gives 176 tables. Refuses if `peq` has tables; `--force` **drops `peq`** (destroys accounts and characters), so only use it to reset the DB on purpose |
+| `native/init/2-db-import.sh [--force]` | Unzips the dump and imports it in the same order as `init.sh`, then applies `sql/migrations` (`native/migrate.sh`). Takes about 20s and gives 177 tables (with `gnomebrew_migrations`). Refuses if `peq` has tables; `--force` **drops `peq`** (destroys accounts and characters), so only use it to reset the DB on purpose |
 | `native/init/3-prep.sh` | Builds the gitignored `runtime/`: symlinks to the binaries in `server/build/bin`, plus `quests` and `Maps` (from `MAPS_DIR`, default `../Maps`), copies of the `*.conf` files, and config from `docker/config/` with `launcher.exe` set to the absolute `zone` path. Also re-run after editing `docker/config/*` or the `*.conf` files, because it overwrites them in `runtime/` |
 
 ### Day to day (`native/`)
@@ -133,6 +165,7 @@ process matching) live in `native/common.sh`. Extra apt packages: `mariadb-serve
 | `native/status.sh` | Lists running server processes and their listening ports |
 | `native/stop.sh` | Stops the launchers first (so zones don't respawn), then zones, then everything else. SIGTERM, then SIGKILL after 10s |
 | `native/gm.sh <account>` | Sets account status to 255. The account is created on first login |
+| `native/migrate.sh` | Applies any new `sql/migrations` to the native `peq` (safe to re-run; run after pulling) |
 
 - Processes are matched by executable path (`/proc/<pid>/exe` == `server/build/bin/<name>`), so the
   scripts never touch processes from other checkouts.
@@ -148,3 +181,27 @@ process matching) live in `native/common.sh`. Extra apt packages: `mariadb-serve
 - Client: point `eqhosts.txt` at `127.0.0.1:6000`, or the VM's IP for LAN play (that also needs `address`/`localaddress`
   in `eqemu_config.json` and `network_ip` in `login.json` changed). Any username and password works: the first login
   auto-creates the account, so enter the password twice.
+
+## Windows build (`windows/`)
+
+`windows/build.ps1` builds with MSVC (Visual Studio 2022, `-A x64`) into `server/build-win/bin/<Config>/`.
+Its dependencies are upstream EQEmu's prebuilt vcpkg export, which `server/CMakeLists.txt` downloads
+into `server/vcpkg/` on the first configure (`cmake/DependencyHelperMSVC.cmake`): Boost 1.76,
+MariaDB Connector/C, OpenSSL 1.1, libsodium and **LuaJIT** (not Lua 5.1: that's what the export has).
+It can't be built or checked here (no MSVC on the VM): only the user's Visual Studio or the GitHub
+workflow build it. The native build and `native/` are separate and untouched by it.
+
+## Single player bundle (`singleplayer/`)
+
+See `singleplayer/README.md` for the layout, the tokens, ports and releasing. In short:
+- `package.ps1 -Version vX.Y.Z [-MapsDir ..\Maps]` (PowerShell, after `build.ps1`) makes
+  `dist/gnomebrew-sp-server-<v>-win64.zip` and `.sha256`: `bin/`, `mariadb/` (from the zip
+  `versions.ini` pins, SHA-256 checked), `config/`, `quests/`, `Maps/` (top-level files only),
+  `sql/dump/`, `sql/migrations/`, `LICENSES/`, `bundle.ini` (`format=1`). Untested here (no
+  PowerShell on the VM).
+- `.github/workflows/singleplayer-windows.yml`: on a `v*` tag, builds on `windows-2022`, packages
+  and publishes the release; Gnomebrew's `singleplayer/singleplayer.ini` then pins its URL and SHA-256.
+- `linux-test-bundle.sh OUTDIR` makes the same layout from the native build (symlinks to
+  `server/build/bin`, the system's MariaDB, the quests and `../Maps`) for testing Gnomebrew's
+  launcher on Linux: `../my-client/build/singleplayer/sp_check --bundle-dir OUTDIR --root ROOT`.
+  It uses the same ports as the native server, so that has to be stopped.

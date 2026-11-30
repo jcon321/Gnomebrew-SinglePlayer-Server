@@ -18,3 +18,9 @@ testfile.txt
 .vscode/
 .idea/
 *.swp
+
+# Windows build (windows/build.ps1): its output and the vcpkg export it downloads
+/server/vcpkg/
+
+# Single player bundle output (singleplayer/package.ps1)
+/dist/

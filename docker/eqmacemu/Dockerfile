@@ -37,6 +37,7 @@ RUN mkdir data && \
     rm -f alkabor_latest.zip
 
 COPY docker/config /config
+COPY sql /sql
 
 COPY docker/eqmacemu/init.sh .
 RUN ./init.sh

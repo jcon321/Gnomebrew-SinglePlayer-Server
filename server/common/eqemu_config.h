@@ -42,6 +42,7 @@ class EQEmuConfig
 		std::string LongName;
 		std::string WorldAddress;
 		std::string LocalAddress;
+		std::string ListenAddress; // Gnomebrew: server.listen_address
 		std::string LoginHost;
 		std::string LoginAccount;
 		std::string LoginPassword;
