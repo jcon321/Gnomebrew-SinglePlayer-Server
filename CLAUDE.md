@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+# Gnomebrew Single Player Server
+
 EQMacEmu server stack in one repo: an EverQuest emulator for the Al'kabor (Mac client) era,
 forked from EQEmu. C++20 with CMake. See `README.md` for the layout and where each part came from.
 

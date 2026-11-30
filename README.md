@@ -1,4 +1,4 @@
-# my-eqmac-server
+# Gnomebrew Single Player Server
 
 EQMacEmu (The Al'kabor Project) server: source, quests and Docker packaging in one repo.
 Maps are the exception. They stay in their own git checkout of
