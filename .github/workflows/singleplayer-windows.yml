@@ -47,13 +47,19 @@ jobs:
             dist/cache
           key: deps-${{ hashFiles('server/CMakeLists.txt', 'singleplayer/versions.ini') }}
 
+      # The scripts' errors become annotations too, which the run's summary (and GitHub's API)
+      # shows without signing in, unlike the logs.
       - name: Build
         shell: pwsh
-        run: ./windows/build.ps1
+        run: |
+          try { ./windows/build.ps1 }
+          catch { Write-Host ("::error title=build.ps1::" + ($_.Exception.Message -replace "`r?`n", "%0A")); exit 1 }
 
       - name: Package
         shell: pwsh
-        run: ./singleplayer/package.ps1 -Version "${{ github.ref_name }}" -MapsDir Maps
+        run: |
+          try { ./singleplayer/package.ps1 -Version "${{ github.ref_name }}" -MapsDir Maps }
+          catch { Write-Host ("::error title=package.ps1::" + ($_.Exception.Message -replace "`r?`n", "%0A")); exit 1 }
 
       - name: Keep our own copy of the vcpkg export
         # The "deps" release holds the exact vcpkg export versions.ini pins, so the build doesn't

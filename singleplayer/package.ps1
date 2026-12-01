@@ -175,7 +175,9 @@ if ($dumpbin) {
 	$system = @("kernel32", "user32", "gdi32", "advapi32", "ws2_32", "mswsock", "iphlpapi", "userenv", "psapi", "bcrypt",
 		"crypt32", "dbghelp", "ole32", "oleaut32", "secur32", "shell32", "shlwapi", "version", "winmm", "ntdll", "rpcrt4",
 		"dnsapi", "netapi32", "wldap32", "normaliz", "setupapi", "cfgmgr32", "powrprof", "comctl32", "comdlg32", "imm32",
-		"mpr", "winhttp", "wininet", "sspicli", "ncrypt", "authz", "pdh", "wtsapi32", "dwmapi", "uxtheme")
+		"mpr", "winhttp", "wininet", "sspicli", "ncrypt", "authz", "pdh", "wtsapi32", "dwmapi", "uxtheme",
+		# Windows' own ICU (System32 since Windows 10 1703), which MariaDB's server.dll uses
+		"icu", "icuuc", "icuin")
 	$shipped = @{}
 	foreach ($dir in @($bin, (Join-Path $mariadb "bin"))) {
 		Get-ChildItem -Path $dir -File | ForEach-Object { $shipped[$_.Name.ToLower()] = $true }
