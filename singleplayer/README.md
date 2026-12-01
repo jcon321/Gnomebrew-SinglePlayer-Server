@@ -23,7 +23,8 @@ bundle.ini        [bundle] format=1, version (the tag), server_commit, maps_comm
                   [contents] folder=files bytes description, for each folder below
 bin/              world, zone, loginserver, shared_memory, eqlaunch, ucs, queryserv (.exe), their DLLs
                   (vcpkg's, and the Visual C++ runtime)
-mariadb/bin/      mariadbd, mariadb, mariadb-install-db, mariadb-admin, their DLLs
+mariadb/bin/      mariadbd (and mysqld, the same, which mariadb-install-db runs), mariadb,
+                  mariadb-install-db, mariadb-admin, their DLLs
 mariadb/share/, mariadb/lib/plugin/
 config/           *.json with @TOKENS@, and the opcode files (*.conf) the servers read from their
                   working folder

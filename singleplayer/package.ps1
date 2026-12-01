@@ -126,8 +126,8 @@ foreach ($prefix in @("alkabor_", "data_tables_", "login_tables_", "player_table
 Remove-Item -Recurse -Force $dump_tmp
 Copy-Files (Join-Path $repo "sql\migrations") "*.sql" (Join-Path $stage "sql\migrations")
 
-# mariadb: the server, the client (imports and migrations), mariadb-install-db (makes the data
-# folder) and mariadb-admin (shutdown), with their DLLs, share/ (error messages, charsets, the
+# mariadb: the server (as mariadbd.exe and mysqld.exe), the client (imports and migrations),
+# mariadb-install-db (makes the data folder) and mariadb-admin (shutdown), with their DLLs, share/ (error messages, charsets, the
 # system tables) and lib/plugin. Not the rest of the zip's tools, headers or debug symbols.
 Write-Host "mariadb $($pins.mariadb.version)"
 $mariadb_zip = Join-Path $cache (Split-Path -Leaf $pins.mariadb.url)
@@ -145,7 +145,9 @@ if (Test-Path $mariadb_tmp) { Remove-Item -Recurse -Force $mariadb_tmp }
 $mariadb_src = @(Get-ChildItem -Path $mariadb_tmp -Directory)[0].FullName
 $mariadb = Join-Path $stage "mariadb"
 New-Item -ItemType Directory -Force -Path (Join-Path $mariadb "bin"), (Join-Path $mariadb "lib") | Out-Null
-foreach ($exe in @("mariadbd.exe", "mariadb.exe", "mariadb-install-db.exe", "mariadb-admin.exe")) {
+# mysqld.exe: the same program as mariadbd.exe under its old name, which mariadb-install-db.exe runs
+# to make the data folder (v0.1 shipped without it, so that failed).
+foreach ($exe in @("mariadbd.exe", "mysqld.exe", "mariadb.exe", "mariadb-install-db.exe", "mariadb-admin.exe")) {
 	Copy-Item (Join-Path $mariadb_src "bin\$exe") (Join-Path $mariadb "bin")
 }
 Get-ChildItem -Path (Join-Path $mariadb_src "bin") -Filter *.dll -File | Copy-Item -Destination (Join-Path $mariadb "bin")
