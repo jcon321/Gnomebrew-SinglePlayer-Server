@@ -14,11 +14,13 @@ is the contract between the two: change the layout and you bump `format` and tea
 | `versions.ini` | The pins for what isn't in this repo: MariaDB's Windows zip (version, URL, SHA-256) and the Maps commit |
 | `package.ps1` | Assembles the bundle from `windows/build.ps1`'s output and makes the zip and its `.sha256` |
 | `linux-test-bundle.sh` | The same layout on Linux from the native build (symlinks and the system's MariaDB), for testing Gnomebrew's launcher (`sp_check`, `frontend_preview --singleplayer`) |
+| `linux-test-release.sh`, `linux_test_release.py` | Fake releases of a test bundle: its zip, `bundle-info.ini`, and a `releases.json` like GitHub's API list with `file://` URLs, for testing Gnomebrew's release list, download, SHA-256 check and unpacking |
 
 ## Layout (`format=1`)
 
 ```
-bundle.ini        [bundle] format=1, version (the tag), server_commit, maps_commit, mariadb
+bundle.ini        [bundle] format=1, version (the tag), server_commit, maps_commit, mariadb;
+                  [contents] folder=files bytes description, for each folder below
 bin/              world, zone, loginserver, shared_memory, eqlaunch, ucs, queryserv (.exe), their DLLs
                   (vcpkg's, and the Visual C++ runtime)
 mariadb/bin/      mariadbd, mariadb, mariadb-install-db, mariadb-admin, their DLLs
@@ -31,6 +33,18 @@ sql/dump/         the alkabor dump's alkabor_*, data_tables_*, login_tables_*, p
 sql/migrations/   this repo's sql/migrations
 LICENSES/         server GPL, quests, MariaDB's COPYING, and SOURCES.txt (where everything came from)
 ```
+
+## The release
+
+A release is a `v*` tag's GitHub release with two assets Gnomebrew needs:
+- `gnomebrew-sp-server-<tag>-win64.zip`: the bundle (and `.sha256` next to it, for people).
+- `bundle-info.ini`: the zip's `bundle.ini`, plus `[zip]` with its name, size, unpacked size and
+  SHA-256. Gnomebrew reads it before downloading anything: the hash to check the download against,
+  and `[contents]` to tell the player what each folder holds and its size.
+
+Gnomebrew lists the releases from GitHub's API (`GET /repos/jcon321/Gnomebrew-SinglePlayer-Server/releases`),
+newest first, in its SINGLE PLAYER question. The player picks one; the one they start stays theirs
+until they pick another, so a new release never changes anyone's server on its own.
 
 ## What the launcher does with it
 
@@ -62,11 +76,12 @@ Windows Firewall asks about any program that listens on the network. Everything 
 
 ## Releasing
 
-1. Tag: `git tag v1.0.0 && git push origin v1.0.0`. The workflow builds on `windows-2022`,
-   packages, and attaches `gnomebrew-sp-server-v1.0.0-win64.zip` and its `.sha256` to the
-   release. Actions > Run workflow does the same without a release (the zip is the run's artifact).
-2. In Gnomebrew, put the tag, the zip's URL, its SHA-256, and the size and unpacked size
-   `package.ps1` printed into `singleplayer/singleplayer.ini`.
+Tag: `git tag v1.0.0 && git push origin v1.0.0`. The workflow builds on `windows-2022`, packages,
+and attaches the zip, its `.sha256` and `bundle-info.ini` to the release. Actions > Run workflow
+does the same without a release (they're the run's artifact). Nothing changes in Gnomebrew: the
+release shows up in its list, marked newest. A release has to have the zip and `bundle-info.ini`
+(a release without the zip isn't listed; without `bundle-info.ini` its size breakdown is missing
+and only GitHub's own asset digest checks the download).
 
 To bundle a newer MariaDB or Maps, change `versions.ini` (MariaDB's SHA-256 is in its
 `sha256sums.txt` next to the zip).

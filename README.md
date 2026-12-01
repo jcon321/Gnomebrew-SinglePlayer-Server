@@ -6,7 +6,7 @@ EQMacEmu (The Al'kabor Project) server: source, quests and packaging in one repo
   (`docker/`), as before.
 - **The server behind Gnomebrew's Single Player**: built for Windows (`windows/`) and packaged with
   MariaDB, the quests and the zone maps into one zip (`singleplayer/`), published as this repo's
-  GitHub releases. Gnomebrew (https://github.com/jcon321/Gnomebrew) downloads a pinned release and
+  GitHub releases. Gnomebrew (https://github.com/jcon321/Gnomebrew) lists them, downloads the one the player picks and
   runs it on 127.0.0.1. See `singleplayer/README.md`.
 
 Maps stay in their own git checkout of https://github.com/EQMacEmu/Maps, expected next to this

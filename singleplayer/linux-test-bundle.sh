@@ -42,5 +42,20 @@ version=$version
 server_commit=$(git -C "$REPO" rev-parse HEAD)
 maps_commit=$(git -C "$MAPS_DIR" rev-parse HEAD 2>/dev/null || true)
 mariadb=$(mariadbd --version 2>/dev/null | awk '{print $3}')
+
+[contents]
+; folder=files bytes description (as package.ps1 writes them; symlinks followed)
 EOF
+contents() {
+	local dir="$1" description="$2" files bytes
+	files="$(find -L "$out/$dir" -type f | wc -l)"
+	bytes="$(find -L "$out/$dir" -type f -printf '%s\n' | awk '{s+=$1} END {printf "%d", s}')"
+	echo "$dir=$files $bytes $description" >> "$out/bundle.ini"
+}
+contents bin "the server programs (symlinks to the native build)"
+contents mariadb "the system's MariaDB (symlinks)"
+contents Maps "the zone maps (EQMacEmu/Maps)"
+contents quests "the quest scripts"
+contents sql "the world's database and the migrations"
+contents config "the servers' config and opcode files"
 echo "Linux test bundle at $out"

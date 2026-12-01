@@ -4,8 +4,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File singleplayer\package.ps1 -Version v1.0.0 [-MapsDir ..\Maps]
 #
-# Run after windows\build.ps1. Output: dist\gnomebrew-sp-server-<Version>-win64.zip and a .sha256
-# next to it (the hash Gnomebrew's singleplayer.ini pins). MariaDB's zip is downloaded once into
+# Run after windows\build.ps1. Output: dist\gnomebrew-sp-server-<Version>-win64.zip, a .sha256 next
+# to it, and dist\bundle-info.ini (what the release holds, for Gnomebrew's Single Player question). MariaDB's zip is downloaded once into
 # dist\cache and checked against singleplayer\versions.ini. -MapsDir should be the Maps checkout at the
 # commit versions.ini pins (the release workflow checks out exactly that).
 
@@ -183,15 +183,36 @@ Server dependencies (Windows): upstream EQEmu's vcpkg export (Boost, MariaDB Con
   libsodium, LuaJIT, zlib), https://github.com/EQEmu/Server/releases/tag/v1.2
 "@ | Set-Content -Encoding UTF8 (Join-Path $licenses "SOURCES.txt")
 
-# bundle.ini: what Gnomebrew checks before using the folder. format: bumped when the layout changes.
-@"
+# bundle.ini: what Gnomebrew checks before using the folder (format: bumped when the layout changes),
+# and [contents]: each folder's files and bytes, which Gnomebrew lists before the player says OK.
+# Descriptions are the player's words, after "folder\: ".
+$descriptions = [ordered]@{
+	"bin"      = "the server programs and their DLLs"
+	"mariadb"  = "MariaDB $($pins.mariadb.version), the database server"
+	"Maps"     = "the zone maps (EQMacEmu/Maps)"
+	"quests"   = "the quest scripts"
+	"sql"      = "the world's database and the migrations"
+	"config"   = "the servers' config and opcode files"
+	"LICENSES" = "the licenses, and where everything came from"
+}
+$contents = foreach ($dir in $descriptions.Keys) {
+	$files = @(Get-ChildItem -Path (Join-Path $stage $dir) -Recurse -File)
+	$bytes = ($files | Measure-Object -Property Length -Sum).Sum
+	"$dir=$($files.Count) $([int64]$bytes) $($descriptions[$dir])"
+}
+$bundle_ini = @"
 [bundle]
 format=1
 version=$Version
 server_commit=$commit
 maps_commit=$maps_commit
 mariadb=$($pins.mariadb.version)
-"@ | Set-Content -Encoding ASCII (Join-Path $stage "bundle.ini")
+
+[contents]
+; folder=files bytes description
+$($contents -join "`r`n")
+"@
+$bundle_ini | Set-Content -Encoding ASCII (Join-Path $stage "bundle.ini")
 
 $name = "gnomebrew-sp-server-$Version-win64.zip"
 $zip = Join-Path $OutDir $name
@@ -203,6 +224,18 @@ $zip_hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
 $size = (Get-Item $zip).Length
 $unpacked = (Get-ChildItem -Path $stage -Recurse -File | Measure-Object -Property Length -Sum).Sum
 Remove-Item -Recurse -Force $stage
+
+# bundle-info.ini, a release asset of its own: bundle.ini and the zip's name, size and SHA-256, so
+# Gnomebrew can show what a release holds, and check the download, before fetching the zip.
+@"
+$bundle_ini
+
+[zip]
+name=$name
+size=$size
+unpacked=$([int64]$unpacked)
+sha256=$zip_hash
+"@ | Set-Content -Encoding ASCII (Join-Path $OutDir "bundle-info.ini")
 
 Write-Host ""
 Write-Host "$zip"

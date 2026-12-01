@@ -2,7 +2,8 @@
 # (singleplayer/package.ps1). A v* tag publishes it as that tag's GitHub release; a manual run
 # (Actions > Run workflow) only keeps it as the run's artifact, to try before tagging.
 #
-# After a release: put the printed sha256 and sizes into Gnomebrew's singleplayer/singleplayer.ini.
+# Gnomebrew lists the releases (GitHub's API) in its Single Player question; each needs the zip
+# and bundle-info.ini. Nothing to change in Gnomebrew for a new one.
 
 name: Single player bundle (Windows)
 
@@ -60,6 +61,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/bundle-info.ini
           compression-level: 0
 
       - name: Publish the release
@@ -73,4 +75,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "Single player server $tag" --notes "Windows bundle for Gnomebrew's Single Player. SHA-256 in the .sha256 file."
           }
-          gh release upload $tag (Get-ChildItem dist/*.zip, dist/*.sha256) --clobber
+          gh release upload $tag (Get-ChildItem dist/*.zip, dist/*.sha256, dist/bundle-info.ini) --clobber

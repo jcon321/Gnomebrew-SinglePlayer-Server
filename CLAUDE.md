@@ -195,13 +195,18 @@ workflow build it. The native build and `native/` are separate and untouched by 
 
 See `singleplayer/README.md` for the layout, the tokens, ports and releasing. In short:
 - `package.ps1 -Version vX.Y.Z [-MapsDir ..\Maps]` (PowerShell, after `build.ps1`) makes
-  `dist/gnomebrew-sp-server-<v>-win64.zip` and `.sha256`: `bin/`, `mariadb/` (from the zip
+  `dist/gnomebrew-sp-server-<v>-win64.zip`, `.sha256` and `bundle-info.ini` (bundle.ini with each
+  folder's `[contents]`, and the zip's size and SHA-256): `bin/`, `mariadb/` (from the zip
   `versions.ini` pins, SHA-256 checked), `config/`, `quests/`, `Maps/` (top-level files only),
   `sql/dump/`, `sql/migrations/`, `LICENSES/`, `bundle.ini` (`format=1`). Untested here (no
   PowerShell on the VM).
 - `.github/workflows/singleplayer-windows.yml`: on a `v*` tag, builds on `windows-2022`, packages
-  and publishes the release; Gnomebrew's `singleplayer/singleplayer.ini` then pins its URL and SHA-256.
+  and publishes the release (zip, `.sha256`, `bundle-info.ini`). Gnomebrew lists releases from
+  GitHub's API and the player picks one; nothing in Gnomebrew changes for a new release.
 - `linux-test-bundle.sh OUTDIR` makes the same layout from the native build (symlinks to
   `server/build/bin`, the system's MariaDB, the quests and `../Maps`) for testing Gnomebrew's
   launcher on Linux: `../my-client/build/singleplayer/sp_check --bundle-dir OUTDIR --root ROOT`.
+  `linux-test-release.sh BUNDLE RELEASES TAG [--no-maps]` makes fake releases of such a bundle
+  (zip, `bundle-info.ini`, a GitHub-style `releases.json` with `file://` URLs) for testing the
+  release list and download (Gnomebrew's `singleplayer/README.md`, Testing).
   It uses the same ports as the native server, so that has to be stopped.
