@@ -185,9 +185,11 @@ process matching) live in `native/common.sh`. Extra apt packages: `mariadb-serve
 ## Windows build (`windows/`)
 
 `windows/build.ps1` builds with MSVC (Visual Studio 2022, `-A x64`) into `server/build-win/bin/<Config>/`.
-Its dependencies are upstream EQEmu's prebuilt vcpkg export, which `server/CMakeLists.txt` downloads
-into `server/vcpkg/` on the first configure (`cmake/DependencyHelperMSVC.cmake`): Boost 1.76,
-MariaDB Connector/C, OpenSSL 1.1, libsodium and **LuaJIT** (not Lua 5.1: that's what the export has).
+Its dependencies are upstream EQEmu's prebuilt vcpkg export (Boost 1.76, MariaDB Connector/C,
+OpenSSL 1.1, libsodium and **LuaJIT**, not Lua 5.1: that's what the export has), pinned by SHA-256 in
+`singleplayer/versions.ini` [vcpkg]. `build.ps1` fetches it (this repo's `deps` release, which the
+workflow fills from upstream's `EQEmu/Server` v1.2 the first time, else upstream's), checks it and
+unpacks it into `server/vcpkg/`, so `cmake/DependencyHelperMSVC.cmake` finds it and downloads nothing.
 It can't be built or checked here (no MSVC on the VM): only the user's Visual Studio or the GitHub
 workflow build it. The native build and `native/` are separate and untouched by it.
 
@@ -201,7 +203,10 @@ See `singleplayer/README.md` for the layout, the tokens, ports and releasing. In
   `sql/dump/`, `sql/migrations/`, `LICENSES/`, `bundle.ini` (`format=1`). Untested here (no
   PowerShell on the VM).
 - `.github/workflows/singleplayer-windows.yml`: on a `v*` tag, builds on `windows-2022`, packages
-  and publishes the release (zip, `.sha256`, `bundle-info.ini`). Gnomebrew lists releases from
+  and publishes the release (zip, `.sha256`, `bundle-info.ini`); pushing the tag again (`git tag -f`,
+  `git push -f origin <tag>`) replaces the release. `package.ps1` fails the build if any program
+  needs a DLL that isn't in the bundle or Windows (dumpbin), and copies every DLL the build made
+  (v0.1 shipped without `zlib-ng1.dll`). Gnomebrew lists releases from
   GitHub's API and the player picks one; nothing in Gnomebrew changes for a new release.
 - `linux-test-bundle.sh OUTDIR` makes the same layout from the native build (symlinks to
   `server/build/bin`, the system's MariaDB, the quests and `../Maps`) for testing Gnomebrew's

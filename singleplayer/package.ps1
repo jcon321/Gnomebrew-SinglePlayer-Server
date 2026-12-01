@@ -71,6 +71,12 @@ foreach ($dll in @("libmariadb.dll", "libcrypto-1_1-x64.dll", "libssl-1_1-x64.dl
 		Copy-Item (Join-Path $vcpkg_bin $dll) $bin
 	}
 }
+# And any DLL the build made outside bin\<Config> (v0.1 shipped without zlib-ng1.dll, which world,
+# zone and ucs load, from libs\zlibng\<Config>): everything under the build folder for this config.
+$build_dir = Split-Path -Parent (Split-Path -Parent $BinDir)
+Get-ChildItem -Path $build_dir -Recurse -Filter *.dll -File |
+	Where-Object { $_.FullName -like "*\$Config\*" -and -not (Test-Path (Join-Path $bin $_.Name)) } |
+	ForEach-Object { Write-Host "  from the build: $($_.FullName)"; Copy-Item $_.FullName $bin }
 $crt = $null
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 if (${env:ProgramFiles(x86)} -and (Test-Path $vswhere)) {
@@ -154,6 +160,45 @@ if (-not $crt) {
 		$path = Join-Path $mariadb_src "bin\$dll"
 		if (Test-Path $path) { Copy-Item $path $bin }
 	}
+}
+
+# Every DLL a program in the bundle loads has to be in the bundle (bin\ or mariadb\bin\, both on the
+# launcher's PATH for every program) or be part of Windows: checked with dumpbin, and the package
+# fails rather than publish a server that won't start. Skipped (with a warning) without dumpbin.
+$dumpbin = $null
+if ($vs) {
+	$dumpbin = Get-ChildItem -Path (Join-Path $vs "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") -ErrorAction SilentlyContinue |
+		Sort-Object FullName | Select-Object -Last 1
+}
+if ($dumpbin) {
+	Write-Host "checking DLL imports ($($dumpbin.FullName))"
+	$system = @("kernel32", "user32", "gdi32", "advapi32", "ws2_32", "mswsock", "iphlpapi", "userenv", "psapi", "bcrypt",
+		"crypt32", "dbghelp", "ole32", "oleaut32", "secur32", "shell32", "shlwapi", "version", "winmm", "ntdll", "rpcrt4",
+		"dnsapi", "netapi32", "wldap32", "normaliz", "setupapi", "cfgmgr32", "powrprof", "comctl32", "comdlg32", "imm32",
+		"mpr", "winhttp", "wininet", "sspicli", "ncrypt", "authz", "pdh", "wtsapi32", "dwmapi", "uxtheme")
+	$shipped = @{}
+	foreach ($dir in @($bin, (Join-Path $mariadb "bin"))) {
+		Get-ChildItem -Path $dir -File | ForEach-Object { $shipped[$_.Name.ToLower()] = $true }
+	}
+	$missing = @()
+	foreach ($dir in @($bin, (Join-Path $mariadb "bin"))) {
+		foreach ($file in Get-ChildItem -Path $dir -File | Where-Object { $_.Extension -in ".exe", ".dll" }) {
+			$listing = & $dumpbin.FullName /nologo /dependents $file.FullName
+			foreach ($line in $listing) {
+				$name = $line.Trim().ToLower()
+				if ($name -notmatch '^[\w\.-]+\.dll$') { continue }
+				if ($shipped.ContainsKey($name) -or $name -like "api-ms-win-*" -or $name -like "ext-ms-*") { continue }
+				if ($system -contains [System.IO.Path]::GetFileNameWithoutExtension($name)) { continue }
+				$missing += "$($file.Name) needs $name"
+			}
+		}
+	}
+	if ($missing.Count -gt 0) {
+		throw "DLLs missing from the bundle:`n  " + (($missing | Sort-Object -Unique) -join "`n  ")
+	}
+}
+else {
+	Write-Warning "no dumpbin (Visual Studio's C++ tools): the bundle's DLL imports aren't checked"
 }
 
 # Licenses: everything in the bundle is GPL or comes with its terms; the sources are public.

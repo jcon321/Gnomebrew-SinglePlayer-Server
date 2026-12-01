@@ -1,6 +1,7 @@
 # Builds the server for Windows and packages the single player bundle Gnomebrew downloads
-# (singleplayer/package.ps1). A v* tag publishes it as that tag's GitHub release; a manual run
-# (Actions > Run workflow) only keeps it as the run's artifact, to try before tagging.
+# (singleplayer/package.ps1). A v* tag publishes it as that tag's GitHub release (pushing the tag
+# again, git push -f, replaces it); a manual run (Actions > Run workflow) only keeps it as the
+# run's artifact, to try before tagging.
 #
 # Gnomebrew lists the releases (GitHub's API) in its Single Player question; each needs the zip
 # and bundle-info.ini. Nothing to change in Gnomebrew for a new one.
@@ -54,6 +55,25 @@ jobs:
         shell: pwsh
         run: ./singleplayer/package.ps1 -Version "${{ github.ref_name }}" -MapsDir Maps
 
+      - name: Keep our own copy of the vcpkg export
+        # The "deps" release holds the exact vcpkg export versions.ini pins, so the build doesn't
+        # depend on upstream EQEmu's release staying put. Made (from the checked zip build.ps1
+        # fetched) the first time; never "latest", and Gnomebrew doesn't list it (no bundle zip).
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $file = (Get-Content singleplayer/versions.ini | Select-String '^file=(.+)$').Matches[0].Groups[1].Value.Trim()
+          $assets = gh release view deps --json assets --jq '.assets[].name' 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create deps --target "${{ github.sha }}" --prerelease --latest=false --title "Build dependencies" --notes "The Windows build's libraries (singleplayer/versions.ini [vcpkg]), copied from upstream EQEmu's release v1.2 and checked against the pinned SHA-256."
+            $assets = @()
+          }
+          if (-not ($assets -contains $file)) {
+            gh release upload deps "server/vcpkg/$file"
+          }
+
       - name: Keep the bundle as an artifact
         uses: actions/upload-artifact@v4
         with:
@@ -70,9 +90,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A tag pushed again (git push -f origin <tag>) replaces its release: the old one's deleted
+          # (the tag stays) and made fresh from this build.
           $tag = "${{ github.ref_name }}"
           gh release view $tag 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Single player server $tag" --notes "Windows bundle for Gnomebrew's Single Player. SHA-256 in the .sha256 file."
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete $tag --yes
           }
+          gh release create $tag --title "Single player server $tag" --notes "Windows bundle for Gnomebrew's Single Player. SHA-256 in the .sha256 file; bundle-info.ini lists what it holds."
           gh release upload $tag (Get-ChildItem dist/*.zip, dist/*.sha256, dist/bundle-info.ini) --clobber

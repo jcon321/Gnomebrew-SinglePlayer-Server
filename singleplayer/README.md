@@ -11,7 +11,7 @@ is the contract between the two: change the layout and you bump `format` and tea
 | File | What |
 |------|------|
 | `config/eqemu_config.json`, `config/login.json` | The servers' config for single player: everything on 127.0.0.1 (`listen_address`, see below), root on MariaDB at `@DB_PORT@`, the world named "Gnomebrew Single Player", absolute `directories` for Maps and quests (no symlinks) |
-| `versions.ini` | The pins for what isn't in this repo: MariaDB's Windows zip (version, URL, SHA-256) and the Maps commit |
+| `versions.ini` | The pins for what isn't in this repo: MariaDB's Windows zip (version, URL, SHA-256), the Maps commit, and the Windows build's vcpkg export (SHA-256; this repo's `deps` release, else upstream EQEmu's) |
 | `package.ps1` | Assembles the bundle from `windows/build.ps1`'s output and makes the zip and its `.sha256` |
 | `linux-test-bundle.sh` | The same layout on Linux from the native build (symlinks and the system's MariaDB), for testing Gnomebrew's launcher (`sp_check`, `frontend_preview --singleplayer`) |
 | `linux-test-release.sh`, `linux_test_release.py` | Fake releases of a test bundle: its zip, `bundle-info.ini`, and a `releases.json` like GitHub's API list with `file://` URLs, for testing Gnomebrew's release list, download, SHA-256 check and unpacking |
@@ -77,7 +77,9 @@ Windows Firewall asks about any program that listens on the network. Everything 
 ## Releasing
 
 Tag: `git tag v1.0.0 && git push origin v1.0.0`. The workflow builds on `windows-2022`, packages,
-and attaches the zip, its `.sha256` and `bundle-info.ini` to the release. Actions > Run workflow
+and attaches the zip, its `.sha256` and `bundle-info.ini` to the release. Pushing a tag again
+(`git tag -f v1.0.0 && git push -f origin v1.0.0`) replaces its release with a fresh build (only
+before anyone's used it: Gnomebrew keeps a release it has unpacked). Actions > Run workflow
 does the same without a release (they're the run's artifact). Nothing changes in Gnomebrew: the
 release shows up in its list, marked newest. A release has to have the zip and `bundle-info.ini`
 (a release without the zip isn't listed; without `bundle-info.ini` its size breakdown is missing
