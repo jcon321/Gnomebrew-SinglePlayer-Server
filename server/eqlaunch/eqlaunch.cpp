@@ -151,13 +151,22 @@ int main(int argc, char *argv[]) {
 
 	EQ::EventLoop::Get().Run();
 
-	//try to be semi-nice about this... without waiting too long
+	// Gnomebrew: wait for the zones to stop by themselves, since that's when they save their players
+	// (zone's main loop clears its entities, and ~Client saves). Upstream gave them a millisecond. On
+	// Windows, Stop() is TerminateProcess, which saves nothing: the zones share our console, so the
+	// Ctrl+C that stopped us has already told them. Gnomebrew's launcher gives us 15 seconds and
+	// native/stop.sh 10, so this has to be less.
+	const unsigned int zone_save_wait = 8000;
 	zone = zones.begin();
 	zend = zones.end();
+#ifndef _WINDOWS
 	for(; zone != zend; ++zone) {
 		zone->second->Stop();
 	}
-	Sleep(1);
+#endif
+	if (!launch->WaitAll(zone_save_wait)) {
+		Log(Logs::General, Logs::Launcher, "Some zones didn't stop in %u ms; terminating them.", zone_save_wait);
+	}
 	launch->Process();
 	launch->TerminateAll(false);
 	Sleep(1);

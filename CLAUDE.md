@@ -37,7 +37,9 @@ in the single player bundle an absolute path (Windows can't count on symlinks).
 For single player: `server.listen_address` (where every listener binds: `EQ::Net::SetDefaultListenAddress`
 in `common/net/tcp_server.*`, set from `EQEmuConfig::parse_config`; libuv's UDP in
 `reliable_stream_connection.cpp`; rdplib's UDP endpoints through `rdplib_set_default_bind_address`
-in `submodules/rdplib`). Unset, it's 0.0.0.0 as upstream.
+in `submodules/rdplib`). Unset, it's 0.0.0.0 as upstream. Also `eqlaunch` waits up to 8 s for its zones
+to exit as it stops (`ProcLauncher::WaitAll`): they save their players then, and upstream killed them
+at once on Windows.
 
 ## Environment
 

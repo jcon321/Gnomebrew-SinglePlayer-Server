@@ -127,7 +127,8 @@ Remove-Item -Recurse -Force $dump_tmp
 Copy-Files (Join-Path $repo "sql\migrations") "*.sql" (Join-Path $stage "sql\migrations")
 
 # mariadb: the server (as mariadbd.exe and mysqld.exe), the client (imports and migrations),
-# mariadb-install-db (makes the data folder) and mariadb-admin (shutdown), with their DLLs, share/ (error messages, charsets, the
+# mariadb-install-db (makes the data folder), mariadb-admin (shutdown) and mariadb-upgrade with the
+# mariadb-check it runs (a database an older MariaDB made), with their DLLs, share/ (error messages, charsets, the
 # system tables) and lib/plugin. Not the rest of the zip's tools, headers or debug symbols.
 Write-Host "mariadb $($pins.mariadb.version)"
 $mariadb_zip = Join-Path $cache (Split-Path -Leaf $pins.mariadb.url)
@@ -147,7 +148,8 @@ $mariadb = Join-Path $stage "mariadb"
 New-Item -ItemType Directory -Force -Path (Join-Path $mariadb "bin"), (Join-Path $mariadb "lib") | Out-Null
 # mysqld.exe: the same program as mariadbd.exe under its old name, which mariadb-install-db.exe runs
 # to make the data folder (v0.1 shipped without it, so that failed).
-foreach ($exe in @("mariadbd.exe", "mysqld.exe", "mariadb.exe", "mariadb-install-db.exe", "mariadb-admin.exe")) {
+foreach ($exe in @("mariadbd.exe", "mysqld.exe", "mariadb.exe", "mariadb-install-db.exe", "mariadb-admin.exe",
+		"mariadb-upgrade.exe", "mariadb-check.exe")) {
 	Copy-Item (Join-Path $mariadb_src "bin\$exe") (Join-Path $mariadb "bin")
 }
 Get-ChildItem -Path (Join-Path $mariadb_src "bin") -Filter *.dll -File | Copy-Item -Destination (Join-Path $mariadb "bin")
@@ -249,6 +251,18 @@ $contents = foreach ($dir in $descriptions.Keys) {
 	$bytes = ($files | Measure-Object -Property Length -Sum).Sum
 	"$dir=$($files.Count) $([int64]$bytes) $($descriptions[$dir])"
 }
+# [installed]: what db\ and runtime\ take once Gnomebrew has set them up, measured by doing it here.
+# Left out if that fails (Gnomebrew then shows its own estimate): it's no reason not to publish.
+$installed = ""
+try {
+	$sizes = & (Join-Path $PSScriptRoot "measure-install.ps1") -Bundle $stage -WorkDir (Join-Path $OutDir "measure")
+	$installed = "`r`n[installed]`r`n; bytes, once set up`r`ndb=$($sizes.db)`r`nruntime=$($sizes.runtime)`r`n"
+	Write-Host "installed: db $($sizes.db), runtime $($sizes.runtime)"
+}
+catch {
+	Write-Warning "couldn't measure the installed sizes, so bundle.ini has none: $($_.Exception.Message)"
+}
+
 $bundle_ini = @"
 [bundle]
 format=1
@@ -260,6 +274,7 @@ mariadb=$($pins.mariadb.version)
 [contents]
 ; folder=files bytes description
 $($contents -join "`r`n")
+$installed
 "@
 $bundle_ini | Set-Content -Encoding ASCII (Join-Path $stage "bundle.ini")
 

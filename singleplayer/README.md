@@ -13,6 +13,7 @@ is the contract between the two: change the layout and you bump `format` and tea
 | `config/eqemu_config.json`, `config/login.json` | The servers' config for single player: everything on 127.0.0.1 (`listen_address`, see below), root on MariaDB at `@DB_PORT@`, the world named "Gnomebrew Single Player", absolute `directories` for Maps and quests (no symlinks) |
 | `versions.ini` | The pins for what isn't in this repo: MariaDB's Windows zip (version, URL, SHA-256), the Maps commit, and the Windows build's vcpkg export (SHA-256; this repo's `deps` release, else upstream EQEmu's) |
 | `package.ps1` | Assembles the bundle from `windows/build.ps1`'s output and makes the zip and its `.sha256` |
+| `measure-install.ps1` | Sets the staged bundle up as Gnomebrew does the first time (database, import, shared memory) and measures it, for `[installed]`; `package.ps1` runs it, and goes on without if it fails |
 | `linux-test-bundle.sh` | The same layout on Linux from the native build (symlinks and the system's MariaDB), for testing Gnomebrew's launcher (`sp_check`, `frontend_preview --singleplayer`) |
 | `linux-test-release.sh`, `linux_test_release.py` | Fake releases of a test bundle: its zip, `bundle-info.ini`, and a `releases.json` like GitHub's API list with `file://` URLs, for testing Gnomebrew's release list, download, SHA-256 check and unpacking |
 
@@ -20,11 +21,13 @@ is the contract between the two: change the layout and you bump `format` and tea
 
 ```
 bundle.ini        [bundle] format=1, version (the tag), server_commit, maps_commit, mariadb;
-                  [contents] folder=files bytes description, for each folder below
+                  [contents] folder=files bytes description, for each folder below;
+                  [installed] db=bytes, runtime=bytes: what those take once set up (may be missing)
 bin/              world, zone, loginserver, shared_memory, eqlaunch, ucs, queryserv (.exe), their DLLs
                   (vcpkg's, and the Visual C++ runtime)
 mariadb/bin/      mariadbd (and mysqld, the same, which mariadb-install-db runs), mariadb,
-                  mariadb-install-db, mariadb-admin, their DLLs
+                  mariadb-install-db, mariadb-admin, mariadb-upgrade (and mariadb-check, which it
+                  runs), their DLLs
 mariadb/share/, mariadb/lib/plugin/
 config/           *.json with @TOKENS@, and the opcode files (*.conf) the servers read from their
                   working folder
@@ -53,6 +56,9 @@ until they pick another, so a new release never changes anyone's server on its o
   `.json`'s tokens: `@BUNDLE@` (the bundle's folder, `/` separators), `@ZONE_EXE@` (`bin/zone.exe`),
   `@DB_PORT@`, `@DB_PASSWORD@` (MariaDB's root), `@WORLD_KEY@` (random each start).
 - The first time: `mariadb-install-db`, database `peq`, the dump's four parts in the order above.
+- `mariadb-upgrade`, when the bundle's MariaDB is newer than the one the database is at.
+- With Gnomebrew's `[SinglePlayer] GM=1`, turns `"defaultstatus": "0"` in `eqemu_config.json` into
+  `"255"` (so keep that line as it is) and sets the account's status.
 - Every start: `sql/migrations` the database hasn't had, the same rule as `sql/migrate.sh`
   (recorded in `gnomebrew_migrations`).
 - Starts `mariadbd` (127.0.0.1), `shared_memory` (to the end), `loginserver`, `world`, then
@@ -60,6 +66,8 @@ until they pick another, so a new release never changes anyone's server on its o
   three dynamic zones and no boats. UCS and QueryServ aren't started.
 - Logs in to `127.0.0.1:6000` with an account the login server makes on first use
   (`auto_create_accounts`).
+- Stops `eqlaunch` first (Ctrl+C, which its zones get too) and gives it 15 seconds: the zones save
+  their players as they stop, and `eqlaunch` waits up to 8 for them (`ProcLauncher::WaitAll`).
 
 Ports, all on 127.0.0.1: login 6000 (UDP) and 5998 (TCP, the world's), world 9000, zones
 7000-7100, MariaDB at the launcher's port (3316). Gnomebrew's `singleplayer.ini` [server] has to

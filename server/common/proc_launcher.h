@@ -75,6 +75,9 @@ public:
 	/* The main processing method. Call regularly to check for terminated background processes. */
 	void Process();
 
+	/* Gnomebrew: waits for every process to exit by itself; false if some still run after timeout_ms. */
+	bool WaitAll(unsigned int timeout_ms);
+
 protected:
 	//std::vector<Spec *> m_specs;
 	std::map<ProcRef, Spec *> m_running;	//we own the pointers in this map

@@ -18,7 +18,7 @@ mkdir -p "$out/bin" "$out/mariadb/bin" "$out/config" "$out/sql/dump"
 for b in "${SERVER_BINS[@]}"; do
 	ln -s "$BIN/$b" "$out/bin/$b"
 done
-for tool in mariadbd mariadb mariadb-install-db mariadb-admin; do
+for tool in mariadbd mariadb mariadb-install-db mariadb-admin mariadb-upgrade mariadb-check; do
 	path="$(command -v "$tool" || true)"
 	[ -n "$path" ] || path="/usr/sbin/$tool"
 	[ -x "$path" ] || { echo "MariaDB's $tool not found (apt install mariadb-server mariadb-client)"; exit 1; }
