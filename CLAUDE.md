@@ -13,7 +13,8 @@ for the layout and where each part came from. It has two jobs, and both have to 
 
 ```
 server/        C++ source (CMakeLists.txt here). Build dir: server/build/ (gitignored)
-quests/        Lua quest scripts, one dir per zone short name
+quests/        Lua quest scripts, one dir per zone short name. Ours: global/global_player.lua and
+               lua_modules/gnomebrew-bots/ (the # commands Gnomebrew's bots send; its README)
 sql/           migrations/ (ours, applied once each) and migrate.sh (their runner)
 native/        Linux scripts: setup, start/stop/status, migrate, gm
 docker/        eqmacemu/ (game server image), takpphpeditor/ (web DB editor image), config/ (shared runtime config)
