@@ -177,8 +177,10 @@ process matching) live in `native/common.sh`. Extra apt packages: `mariadb-serve
   so they must run from `runtime/`. `start.sh` takes care of that.
 - Logs: console output goes to `runtime/logs/console/<name>.log`. The servers' own logs go to `runtime/logs/<name>_<pid>.log`
   and `runtime/logs/zone/`. Crash dumps go to `runtime/logs/crashes/`.
-- A healthy start takes about 30s. Zones launch about 2s apart: `dynzone1` has 10 dynamic zones (ports 7000+) and
-  `boats` has 12 fixed-port zones (7375-7386), so 22 zone processes in total. World logging
+- A healthy start takes about 80s. Zones launch about 2s apart: `dynzone1` has 30 dynamic zones (ports 7000+) and
+  `boats` has 12 fixed-port zones (7375-7386), so 42 zone processes in total. The 30 is `launcher.dynamics` in the
+  native database only (the dump has 10, so `2-db-import.sh --force` puts it back); it's a fixed pool, and zones stay
+  loaded an hour after they empty, so with none free zoning says "All zone servers are taken". World logging
   `Failed to get zone_name [dynamic_NN]` is normal. The DB also defines launchers `zone1-3` and `dynzone2`,
   but like Docker we don't start them.
 - Client: point `eqhosts.txt` at `127.0.0.1:6000`, or the VM's IP for LAN play (that also needs `address`/`localaddress`

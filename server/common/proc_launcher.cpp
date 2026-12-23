@@ -82,27 +82,18 @@ void ProcLauncher::Process() {
 		cur = tmp;
 	}
 #else	//!WIN32
-	while(m_signalCount > 0) {
-		m_signalCount--;
-		int status;
-		ProcRef died = waitpid(-1, &status, WNOHANG);
-		if(died == -1) {
-			//error waiting... shouldent really happen...
+	if(m_signalCount == 0)
+		return;
+	m_signalCount = 0;
 
-		} else if(died == 0) {
-			//nothing pending...
-			break;
-		} else {
-			//one died...
-			std::map<ProcRef, Spec *>::iterator ref;
-			ref = m_running.find(died);
-			if(ref == m_running.end()) {
-				//unable to find this process in our list...
-			} else {
-				//found... hooray
-				ProcessTerminated(ref);
-			}
-		}
+	//several children dying together can raise just one SIGCHLD, so collect all that have died.
+	//resetting the count first means one that dies while we're here is seen next time.
+	int status;
+	ProcRef died;
+	while((died = waitpid(-1, &status, WNOHANG)) > 0) {
+		auto ref = m_running.find(died);
+		if(ref != m_running.end())
+			ProcessTerminated(ref);
 	}
 #endif	//!WIN32
 
@@ -112,18 +103,7 @@ void ProcLauncher::Process() {
 bool ProcLauncher::WaitAll(unsigned int timeout_ms) {
 	const unsigned int step_ms = 50;
 	for(unsigned int waited = 0; ; waited += step_ms) {
-#ifdef _WINDOWS
 		Process();
-#else
-		// Not Process(): it reaps one child per SIGCHLD, and several dying together can raise just one.
-		int status;
-		ProcRef died;
-		while((died = waitpid(-1, &status, WNOHANG)) > 0) {
-			auto ref = m_running.find(died);
-			if(ref != m_running.end())
-				ProcessTerminated(ref);
-		}
-#endif
 		if(m_running.empty())
 			return(true);
 		if(waited >= timeout_ms)
