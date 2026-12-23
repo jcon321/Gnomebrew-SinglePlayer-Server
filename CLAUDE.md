@@ -128,7 +128,7 @@ IF NOT EXISTS`, `INSERT IGNORE`...), since a failed one is retried from the top.
 Docker's `init.sh` and Gnomebrew's launcher all apply them; `native/migrate.sh` brings an existing
 native database up to date (safe any time). 0001-0002 are the two `git/required` files the dump
 lacks, 0003-0004 were `docker/config/db/local/` (login account defaults, boat ports), 0005 adds the
-`singleplayer` launcher (3 dynamic zones).
+`singleplayer` launcher (3 dynamic zones), 0006 makes them 30.
 
 ## Docker (`docker/eqmacemu/`)
 

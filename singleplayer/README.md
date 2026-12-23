@@ -63,7 +63,7 @@ until they pick another, so a new release never changes anyone's server on its o
   (recorded in `gnomebrew_migrations`).
 - Starts `mariadbd` (127.0.0.1), `shared_memory` (to the end), `loginserver`, `world`, then
   `eqlaunch singleplayer`: the launcher `sql/migrations/0005_singleplayer_launcher.sql` adds, with
-  three dynamic zones and no boats. UCS and QueryServ aren't started.
+  thirty dynamic zones (a zone stays loaded for an hour after it empties, so it takes more than the ones in use) and no boats. UCS and QueryServ aren't started.
 - Logs in to `127.0.0.1:6000` with an account the login server makes on first use
   (`auto_create_accounts`).
 - Stops `eqlaunch` first (Ctrl+C, which its zones get too) and gives it 15 seconds: the zones save
