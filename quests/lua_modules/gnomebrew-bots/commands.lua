@@ -2,6 +2,7 @@
 -- returning function(e), and a line in this table.
 local commands = {
 	botcome = require("gnomebrew-bots.botcome"),
+	botsync = require("gnomebrew-bots.botsync"),
 };
 
 local M = {};

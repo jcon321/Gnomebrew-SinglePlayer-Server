@@ -168,6 +168,7 @@ process matching) live in `native/common.sh`. Extra apt packages: `mariadb-serve
 | `native/status.sh` | Lists running server processes and their listening ports |
 | `native/stop.sh` | Stops the launchers first (so zones don't respawn), then zones, then everything else. SIGTERM, then SIGKILL after 10s |
 | `native/gm.sh <account>` | Sets account status to 255. The account is created on first login |
+| `native/bots.sh [on\|off]` | Turns Gnomebrew's bot commands (`quests/lua_modules/gnomebrew-bots`) on or off, or says which; no restart |
 | `native/migrate.sh` | Applies any new `sql/migrations` to the native `peq` (safe to re-run; run after pulling) |
 
 - Processes are matched by executable path (`/proc/<pid>/exe` == `server/build/bin/<name>`), so the
