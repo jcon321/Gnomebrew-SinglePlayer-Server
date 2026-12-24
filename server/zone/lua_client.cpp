@@ -450,6 +450,11 @@ void Lua_Client::SetLanguageSkill(int language, int value) {
 	self->SetLanguageSkill(language, value);
 }
 
+void Lua_Client::SetSkill(int skill_id, int value, bool silent) {
+	Lua_Safe_Call_Void();
+	self->SetSkill(static_cast<EQ::skills::SkillType>(skill_id), value, silent);
+}
+
 int Lua_Client::MaxSkill(int skill_id) {
 	Lua_Safe_Call_Int();
 	return self->MaxSkill(static_cast<EQ::skills::SkillType>(skill_id));
@@ -1363,6 +1368,7 @@ luabind::scope lua_register_client() {
 		.def("HasSkill", (bool(Lua_Client::*)(int))&Lua_Client::HasSkill)
 		.def("CanHaveSkill", (bool(Lua_Client::*)(int))&Lua_Client::CanHaveSkill)
 		.def("SetSkill", (void(Lua_Client::*)(int,int))&Lua_Client::SetSkill)
+		.def("SetSkill", (void(Lua_Client::*)(int,int,bool))&Lua_Client::SetSkill)
 		.def("AddSkill", (void(Lua_Client::*)(int,int))&Lua_Client::AddSkill)
 		.def("CheckSpecializeIncrease", (void(Lua_Client::*)(int))&Lua_Client::CheckSpecializeIncrease)
 		.def("CheckIncreaseSkill", (void(Lua_Client::*)(int,Lua_Mob))&Lua_Client::CheckIncreaseSkill)

@@ -111,6 +111,7 @@ public:
 	bool HasSkill(int skill_id);
 	bool CanHaveSkill(int skill_id);
 	void SetSkill(int skill_id, int value);
+	void SetSkill(int skill_id, int value, bool silent);
 	void AddSkill(int skill_id, int value);
 	void CheckSpecializeIncrease(int spell_id);
 	void CheckIncreaseSkill(int skill_id, Lua_Mob target);
